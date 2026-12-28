@@ -1,0 +1,5 @@
+# The speech engine compiles for the CPU of the machine that builds it unless told
+# otherwise, and then crashes on an older one. Ask for AVX2 instead: every Intel
+# and AMD PC since about 2015 has it. The options do nothing on ARM.
+[env]
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON"

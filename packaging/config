@@ -1,0 +1,24 @@
+# Settings of the voice-note service. After a change: systemctl restart voice-note
+VOICE_NOTE_DATA=/var/lib/voice-note/statements
+VOICE_NOTE_MODELS=/var/lib/voice-note/models
+
+# Tablets need the network and HTTPS. For this computer only, use
+# VOICE_NOTE_LISTEN=127.0.0.1:8443 and remove the next two lines.
+VOICE_NOTE_LISTEN=0.0.0.0:8443
+VOICE_NOTE_CERT=/etc/voice-note/cert.pem
+VOICE_NOTE_KEY=/etc/voice-note/key.pem
+
+# Model and language offered first: nano, accurate or hindi
+VOICE_NOTE_MODEL=nano
+#VOICE_NOTE_LANGUAGE=en
+
+# CPU cores for speech, and minutes before the model's memory is freed
+VOICE_NOTE_THREADS=2
+VOICE_NOTE_IDLE_MINUTES=10
+
+# Names used on this site, one per line, such as 'equipment: iron roughneck'
+#VOICE_NOTE_TERMS=/etc/voice-note/terms
+
+# Delete the voice and the words of statements after this many days. There is no way
+# back, so this is off until you choose it.
+#VOICE_NOTE_RETENTION_DAYS=60

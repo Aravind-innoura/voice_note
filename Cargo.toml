@@ -1,0 +1,43 @@
+[package]
+name = "voice-note"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Spoken incident statements: record, transcribe on the CPU, correct, sign and seal"
+license = "MIT"
+repository = "https://github.com/dhaneshkk/voice_note"
+
+[features]
+default = ["speech"]
+# The real speech engine. Without it only the demo works, and the build is much
+# faster and needs no C++ compiler.
+speech = ["dep:transcribe-cpp"]
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive", "env"] }
+getrandom = "0.3"
+regex = "1"
+# aws-lc-rs is the provider with post-quantum key exchange
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "net"] }
+transcribe-cpp = { version = "=0.6.0", default-features = false, optional = true }
+ureq = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+strip = true

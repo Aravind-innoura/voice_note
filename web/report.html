@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width" />
+  <title>Statement {id}</title
+  ><link rel="stylesheet" href="../style.css" />
+  <main>
+    <h1>Incident statement {id}</h1>
+    <p>
+      Speaker: <b>{speaker}</b><br />Checked by: <b>{reviewer}</b><br />Sealed:
+      {time}
+    </p>
+    {demo}{state}
+    <section>
+      <h2>Statement</h2>
+      <audio controls src="../audio/{id}"></audio>{notices}
+      <p class="text" dir="auto">{text}</p>
+    </section>
+    <section>
+      <h2>Draft for the ICAM investigation</h2>
+      <p class="soft">
+        The speaker's own sentences, sorted by keywords. Not a finding.
+      </p>
+      {groups}
+    </section>
+    <section>
+      <h2>Corrections to the machine text</h2>
+      <p dir="auto">{diff}</p>
+      <p class="soft">
+        Model: {model}, language: {language}. Recording: {seconds} s.
+      </p>
+    </section>
+    <p class="hash">Seal: {hash}</p>
+  </main>
+</html>

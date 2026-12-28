@@ -1,0 +1,750 @@
+//! The web server: the tablet page, its API, and an OpenAI-compatible endpoint.
+
+use crate::audio::{check_wav, user, UserError, MAX_SECONDS, RATE};
+use crate::engine::Engine;
+use crate::models::{self, Model};
+use crate::store::{random_hex, Statement, Store};
+use crate::text::{icam_draft, Flagger};
+use anyhow::Context as _;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::prelude::{Engine as _, BASE64_STANDARD};
+use chrono::Utc;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+const MAX_BODY: usize = (MAX_SECONDS + 5) * RATE * 2 * 3 / 2;
+
+/// The access code for tablets, and the session it opens.
+pub struct Access {
+    pub code: String,
+    pub session: String,
+}
+
+/// Result of the last check that read every file.
+#[derive(Default)]
+struct LastCheck {
+    at: Option<String>,
+    problems: Vec<String>,
+}
+
+pub struct App {
+    pub engine: Arc<Engine>,
+    pub store: Store,
+    pub flagger: Flagger,
+    pub models: PathBuf,
+    pub model: &'static Model,
+    pub language: String,
+    /// None if only this computer can connect.
+    pub access: Option<Access>,
+    last_check: Mutex<LastCheck>,
+}
+
+type Shared = State<Arc<App>>;
+
+enum Fail {
+    User(String),
+    Status(StatusCode, &'static str),
+    Server(anyhow::Error),
+}
+
+impl From<anyhow::Error> for Fail {
+    fn from(e: anyhow::Error) -> Self {
+        match e.downcast::<UserError>() {
+            Ok(e) => Self::User(e.0),
+            Err(e) => Self::Server(e),
+        }
+    }
+}
+
+impl From<UserError> for Fail {
+    fn from(e: UserError) -> Self {
+        Self::User(e.0)
+    }
+}
+
+impl Fail {
+    fn parts(self) -> (StatusCode, String) {
+        match self {
+            Self::User(message) => (StatusCode::BAD_REQUEST, message),
+            Self::Status(status, message) => (status, message.into()),
+            Self::Server(e) => {
+                eprintln!("Error: {e:#}");
+                let message =
+                    "Something failed on the server. Nothing you recorded on this tablet \
+                               is lost: try again.";
+                (StatusCode::INTERNAL_SERVER_ERROR, message.into())
+            }
+        }
+    }
+}
+
+impl IntoResponse for Fail {
+    fn into_response(self) -> Response {
+        let (status, message) = self.parts();
+        (status, Json(json!({ "error": message }))).into_response()
+    }
+}
+
+/// Run work that blocks: files, hashes and the speech engine.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, Fail> + Send + 'static,
+) -> Result<T, Fail> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| Err(Fail::Server(anyhow::anyhow!("a task failed: {e}"))))
+}
+
+impl App {
+    pub fn new(
+        engine: Arc<Engine>,
+        store: Store,
+        flagger: Flagger,
+        models: PathBuf,
+        model: &'static Model,
+        language: String,
+        access: Option<Access>,
+    ) -> Self {
+        let last_check = Mutex::default();
+        Self {
+            engine,
+            store,
+            flagger,
+            models,
+            model,
+            language,
+            access,
+            last_check,
+        }
+    }
+
+    /// Read and check every file. Slow with many statements.
+    pub fn check_all(&self) {
+        let problems = self.store.verify();
+        for p in &problems {
+            eprintln!("Evidence check: {p}");
+        }
+        *self
+            .last_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = LastCheck {
+            at: Some(Utc::now().to_rfc3339()),
+            problems,
+        };
+    }
+
+    /// The model and language for a choice made on the page, such as `hindi/hi`.
+    fn choice(&self, choice: Option<&str>) -> Result<(&'static Model, String), UserError> {
+        let Some((model, language)) = choice.and_then(|c| c.split_once('/')) else {
+            return Ok((self.model, self.language.clone()));
+        };
+        match self
+            .choices()
+            .find(|(m, l)| m.id == model && *l == language)
+        {
+            Some((m, l)) => Ok((m, l.to_string())),
+            None => user("That language is not installed. Reload the page."),
+        }
+    }
+
+    fn choices(&self) -> impl Iterator<Item = (&'static Model, &'static str)> + '_ {
+        let all = models::MODELS.iter().filter_map(|m| models::find(m.id));
+        let demo = (self.model.id == models::DEMO.id).then_some(self.model);
+        let real = all.filter(move |m| demo.is_none() && m.installed(&self.models));
+        demo.into_iter()
+            .chain(real)
+            .flat_map(|m| m.languages.iter().map(move |(l, _)| (m, *l)))
+    }
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    Router::new()
+        .route("/", get(page))
+        .route(
+            "/app.js",
+            get(|| async { script(include_str!("../web/app.js")) }),
+        )
+        .route("/api/setup", get(setup))
+        .route("/api/statements", get(statements).post(new_statement))
+        .route("/api/statements/{id}/seal", post(seal))
+        .route("/api/check", post(check))
+        .route("/api/verify", post(verify))
+        .route("/api/metrics", get(metrics))
+        .route("/report/{id}", get(report))
+        .route("/audio/{id}", get(audio))
+        .route("/v1/models", get(v1_models))
+        .route("/v1/chat/completions", post(chat))
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        // Open to anyone who can connect
+        .route("/login", post(login))
+        .route(
+            "/login.js",
+            get(|| async { script(include_str!("../web/login.js")) }),
+        )
+        .route("/style.css", get(style))
+        .route("/healthz", get(health))
+        .fallback(|| async { Fail::Status(StatusCode::NOT_FOUND, "Not found.") })
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(middleware::map_response(headers))
+        .with_state(app)
+}
+
+async fn headers(mut r: Response) -> Response {
+    for (name, value) in [
+        (header::CACHE_CONTROL, "no-store"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'",
+        ),
+    ] {
+        r.headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    r
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// Lets in whoever has the access code, and refuses requests forged by other sites.
+async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let text = |name: HeaderName| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+    };
+    if let Some(access) = &app.access {
+        let bearer = text(header::AUTHORIZATION)
+            .strip_prefix("Bearer ")
+            .unwrap_or("");
+        let cookie = text(header::COOKIE)
+            .split(';')
+            .find_map(|c| c.trim().strip_prefix("session="))
+            .unwrap_or("");
+        if !same(bearer, &access.code) && !same(cookie, &access.session) {
+            if request.uri().path() == "/" {
+                return html(include_str!("../web/login.html").into());
+            }
+            return Fail::Status(StatusCode::UNAUTHORIZED, "Enter the access code first.")
+                .into_response();
+        }
+    }
+    // Another site can't send either of these without asking first, which fails
+    let own = headers.contains_key("x-statement")
+        || (request.uri().path().starts_with("/v1/")
+            && text(header::CONTENT_TYPE).starts_with("application/json"));
+    if request.method() != "GET" && !own {
+        return Fail::Status(StatusCode::FORBIDDEN, "Not allowed.").into_response();
+    }
+    next.run(request).await
+}
+
+fn html(body: String) -> Response {
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
+}
+
+fn script(body: &'static str) -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        body,
+    )
+        .into_response()
+}
+
+async fn style() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("../web/style.css"),
+    )
+        .into_response()
+}
+
+async fn page() -> Response {
+    html(include_str!("../web/index.html").into())
+}
+
+async fn login(State(app): Shared, body: Bytes) -> Result<Response, Fail> {
+    #[derive(Deserialize)]
+    struct Login {
+        code: String,
+    }
+    let Some(access) = &app.access else {
+        return Ok(Json(json!({ "ok": true })).into_response());
+    };
+    tokio::time::sleep(Duration::from_secs(1)).await; // slows down guessing
+    match serde_json::from_slice::<Login>(&body) {
+        Ok(l) if same(l.code.trim(), &access.code) => {
+            let year = 365 * 24 * 3600;
+            let cookie = format!(
+                "session={}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={year}",
+                access.session
+            );
+            Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
+        }
+        _ => Err(Fail::Status(
+            StatusCode::UNAUTHORIZED,
+            "That code is not right.",
+        )),
+    }
+}
+
+/// For monitoring. Says nothing about the statements.
+async fn health(State(app): Shared) -> Json<Value> {
+    Json(json!({ "ok": true, "speech_engine_failures": app.engine.failures() }))
+}
+
+async fn setup(State(app): Shared) -> Json<Value> {
+    let choices: Vec<Value> = app
+        .choices()
+        .map(|(m, l)| {
+            let name = m
+                .languages
+                .iter()
+                .find(|(c, _)| *c == l)
+                .map_or(l, |(_, n)| n);
+            json!({ "model": m.id, "language": l, "label": format!("{name} ({})", m.label) })
+        })
+        .collect();
+    let chosen = format!("{}/{}", app.model.id, app.language);
+    Json(json!({ "choices": choices, "chosen": chosen }))
+}
+
+async fn statements(State(app): Shared) -> Result<Json<Value>, Fail> {
+    blocking(move || {
+        let list: Vec<Value> = app
+            .store
+            .sealed()
+            .iter()
+            .take(200)
+            .map(|e| match app.store.load(&e.id) {
+                Ok(Statement { record: r, .. }) => json!({
+                    "id": r.id, "speaker": r.speaker, "sealed_at": r.sealed_at, "seconds": r.seconds,
+                }),
+                Err(_) => json!({
+                    "id": e.id, "speaker": "Content damaged", "sealed_at": e.time, "seconds": 0,
+                }),
+            })
+            .collect();
+        let mut problems = app.store.verify_chain();
+        let last = app.last_check.lock().unwrap_or_else(PoisonError::into_inner);
+        for p in &last.problems {
+            if !problems.contains(p) {
+                problems.push(p.clone());
+            }
+        }
+        Ok(Json(json!({
+            "statements": list, "problems": problems, "checked_at": last.at,
+            "head": app.store.head().1,
+        })))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    choice: Option<String>,
+}
+
+async fn new_statement(
+    State(app): Shared,
+    Query(q): Query<Choice>,
+    wav: Bytes,
+) -> Result<Json<Value>, Fail> {
+    blocking(move || {
+        let (model, language) = app.choice(q.choice.as_deref())?;
+        let seconds = check_wav(&wav)?;
+        let (id, path) = app.store.create(&wav)?;
+        let done = app
+            .engine
+            .transcribe(model, &language, &path, seconds)
+            .and_then(|t| {
+                let name = model.file.name.trim_end_matches(".gguf");
+                app.store
+                    .transcribed(&id, &t, seconds, name, &language)
+                    .map(|()| t)
+            });
+        match done {
+            Ok(t) => Ok(Json(
+                json!({ "id": id, "text": t.text, "notices": t.notices }),
+            )),
+            Err(e) => {
+                app.store.discard(&id);
+                Err(e.into())
+            }
+        }
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Seal {
+    text: String,
+    speaker: String,
+    reviewer: String,
+    checked: bool,
+    consent: bool,
+}
+
+fn parse<T: for<'a> Deserialize<'a>>(body: &[u8]) -> Result<T, UserError> {
+    serde_json::from_slice(body).map_err(|_| UserError("The request is not complete.".into()))
+}
+
+async fn seal(
+    State(app): Shared,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, Fail> {
+    let s: Seal = parse(&body)?;
+    let (text, speaker, reviewer) = (s.text.trim(), s.speaker.trim(), s.reviewer.trim());
+    if text.is_empty() || speaker.is_empty() || reviewer.is_empty() {
+        user("The statement, the speaker and the reviewer are all needed.")?;
+    }
+    if text.len() > 200_000 || speaker.len() > 500 || reviewer.len() > 500 {
+        user("The text is too long.")?;
+    }
+    if !s.checked || !s.consent {
+        user("Confirm the checks before sealing.")?;
+    }
+    let (text, speaker, reviewer) = (text.to_string(), speaker.to_string(), reviewer.to_string());
+    blocking(move || {
+        let hash = app.store.seal(&id, &text, &speaker, &reviewer)?;
+        Ok(Json(json!({ "id": id, "hash": hash })))
+    })
+    .await
+}
+
+async fn check(State(app): Shared, body: Bytes) -> Result<Json<Value>, Fail> {
+    #[derive(Deserialize)]
+    struct Check {
+        text: String,
+        id: Option<String>,
+    }
+    let c: Check = parse(&body)?;
+    if c.text.len() > 200_000 {
+        user("The text is too long.")?;
+    }
+    blocking(move || {
+        let words =
+            c.id.and_then(|id| app.store.draft(&id).ok())
+                .map_or(vec![], |d| d.words);
+        let flags = app.flagger.find(&c.text);
+        let times = app.flagger.times(&c.text, &flags, &words);
+        // Bytes to characters, in one pass: the flags are in order
+        let (mut at, mut count) = (0, 0);
+        let mut chars = |byte: usize| {
+            count += c.text[at..byte].chars().count();
+            at = byte;
+            count
+        };
+        let flags: Vec<Value> = flags
+            .iter()
+            .zip(times)
+            .map(|(f, t)| json!([chars(f.start), chars(f.end), f.kind, t]))
+            .collect();
+        Ok(Json(
+            json!({ "flags": flags, "draft": icam_draft(&c.text) }),
+        ))
+    })
+    .await
+}
+
+async fn verify(State(app): Shared) -> Result<Json<Value>, Fail> {
+    blocking(move || {
+        app.check_all();
+        let last = app
+            .last_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Ok(Json(
+            json!({ "problems": last.problems, "checked_at": last.at }),
+        ))
+    })
+    .await
+}
+
+async fn metrics(State(app): Shared) -> Result<Json<Value>, Fail> {
+    blocking(move || Ok(Json(crate::metrics(&app.store, &app.flagger)))).await
+}
+
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Fill `{name}` places once, so that text in a statement can't fill another one.
+fn fill(template: &str, values: &[(&str, String)]) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        match values.iter().find(|(k, _)| {
+            rest[1..]
+                .strip_prefix(k)
+                .is_some_and(|r| r.starts_with('}'))
+        }) {
+            Some((k, v)) => {
+                out.push_str(v);
+                rest = &rest[k.len() + 2..];
+            }
+            None => {
+                out.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out + rest
+}
+
+async fn report(State(app): Shared, Path(id): Path<String>) -> Result<Response, Fail> {
+    blocking(move || {
+        let Some(entry) = app.store.sealed().into_iter().find(|e| e.id == id) else {
+            return Err(Fail::Status(StatusCode::NOT_FOUND, "Unknown statement."));
+        };
+        let problems = app.store.verify_one(&id);
+        let Statement {
+            record: r,
+            raw,
+            corrected,
+        } = app.store.load(&id)?;
+        let p = |class: &str, text: &str| format!("<p class={class}>{}</p>", escape(text));
+        let state = if problems.is_empty() {
+            p(
+                "good",
+                "Evidence check passed. Nothing has changed since sealing.",
+            )
+        } else {
+            p(
+                "bad",
+                &format!("Evidence check failed: {}", problems.join(" ")),
+            )
+        };
+        let demo = if r.model == models::DEMO.id {
+            p("bad", "Demo: this text did not come from the recording.")
+        } else {
+            String::new()
+        };
+        let groups: String = r
+            .icam_draft
+            .iter()
+            .map(|g| {
+                let body = if g.sentences.is_empty() {
+                    p("none", "Nothing suggested")
+                } else {
+                    g.sentences.iter().map(|s| p("q", s)).collect()
+                };
+                format!("<h3>{}</h3>{body}", escape(&g.name))
+            })
+            .collect();
+        Ok(html(fill(
+            include_str!("../web/report.html"),
+            &[
+                ("id", escape(&r.id)),
+                ("speaker", escape(&r.speaker)),
+                ("reviewer", escape(&r.reviewer)),
+                ("time", escape(&r.sealed_at)),
+                ("model", escape(&r.model)),
+                ("language", escape(&r.language)),
+                ("seconds", r.seconds.to_string()),
+                ("text", escape(&corrected)),
+                ("notices", r.notices.iter().map(|n| p("note", n)).collect()),
+                ("diff", corrections(&raw, &corrected)),
+                ("groups", groups),
+                ("state", state),
+                ("demo", demo),
+                ("hash", escape(&entry.hash)),
+            ],
+        )))
+    })
+    .await
+}
+
+fn corrections(raw: &str, corrected: &str) -> String {
+    crate::text::diff(raw, corrected)
+        .into_iter()
+        .flat_map(|(old, new)| {
+            if old == new {
+                return vec![escape(old.unwrap_or(""))];
+            }
+            let tag = |t: &str, w: Option<&str>| w.map(|w| format!("<{t}>{}</{t}>", escape(w)));
+            [tag("del", old), tag("ins", new)]
+                .into_iter()
+                .flatten()
+                .collect()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Part of the recording if the browser asks for one: it needs that to jump to a word.
+async fn audio(
+    State(app): Shared,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, Fail> {
+    let data = blocking(move || {
+        if !app.store.sealed().iter().any(|e| e.id == id) {
+            return Err(Fail::Status(StatusCode::NOT_FOUND, "Unknown statement."));
+        }
+        Ok(std::fs::read(app.store.audio(&id)?).context("can't read a recording")?)
+    })
+    .await?;
+    let kind = (header::CONTENT_TYPE, "audio/wav".to_string());
+    let ranges = (header::ACCEPT_RANGES, "bytes".to_string());
+    let len = data.len();
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|r| {
+            let (start, end) = r.strip_prefix("bytes=")?.split_once('-')?;
+            let start: usize = start.parse().ok()?;
+            let end = end
+                .parse()
+                .map_or(len, |e: usize| e.saturating_add(1).min(len));
+            (start < end).then_some((start, end))
+        });
+    Ok(match range {
+        Some((start, end)) => {
+            let part = format!("bytes {start}-{}/{len}", end - 1);
+            let head = [kind, ranges, (header::CONTENT_RANGE, part)];
+            (StatusCode::PARTIAL_CONTENT, head, data[start..end].to_vec()).into_response()
+        }
+        None => ([kind, ranges], data).into_response(),
+    })
+}
+
+async fn v1_models(State(app): Shared) -> Json<Value> {
+    let mut ids: Vec<&str> = app.choices().map(|(m, _)| m.id).collect();
+    ids.dedup();
+    let data: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({ "id": id, "object": "model" }))
+        .collect();
+    Json(json!({ "object": "list", "data": data }))
+}
+
+/// Errors in the form that OpenAI clients expect.
+struct ApiFail(Fail);
+
+impl<E: Into<Fail>> From<E> for ApiFail {
+    fn from(e: E) -> Self {
+        Self(e.into())
+    }
+}
+
+impl IntoResponse for ApiFail {
+    fn into_response(self) -> Response {
+        let (status, message) = self.0.parts();
+        let kind = if status.is_server_error() {
+            "server_error"
+        } else {
+            "invalid_request_error"
+        };
+        (
+            status,
+            Json(json!({ "error": { "message": message, "type": kind } })),
+        )
+            .into_response()
+    }
+}
+
+/// `/v1/chat/completions` with one `input_audio` part holding a WAV file. Nothing is
+/// kept. `model` may be a model id, or a model and a language such as `hindi/en`.
+async fn chat(State(app): Shared, body: Bytes) -> Result<Json<Value>, ApiFail> {
+    let request: Value = parse(&body)?;
+    if request["stream"] == true {
+        user("Streaming is not supported.")?;
+    }
+    let parts: Vec<&Value> = request["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["content"].as_array())
+        .flatten()
+        .filter(|p| p["type"] == "input_audio")
+        .map(|p| &p["input_audio"])
+        .collect();
+    let wav = match parts[..] {
+        [p] if p["format"] == "wav" => p["data"]
+            .as_str()
+            .and_then(|d| BASE64_STANDARD.decode(d).ok()),
+        _ => None,
+    };
+    let Some(wav) = wav else {
+        return Err(UserError(
+            "Send exactly one input_audio part with base64 data and the format 'wav'.".into(),
+        )
+        .into());
+    };
+    let name = request["model"].as_str().unwrap_or("").to_string();
+    let answer = blocking(move || {
+        let choice = match models::find(&name) {
+            Some(m) if m.speaks(&app.language) => Some(format!("{name}/{}", app.language)),
+            Some(m) => Some(format!("{name}/{}", m.languages[0].0)),
+            None => name.contains('/').then_some(name),
+        };
+        let (model, language) = app.choice(choice.as_deref())?;
+        let seconds = check_wav(&wav)?;
+        let path = std::env::temp_dir().join(format!("voice-note-{}.wav", random_hex(8)));
+        let done = std::fs::write(&path, &wav)
+            .context("can't write a temporary file")
+            .and_then(|()| app.engine.transcribe(model, &language, &path, seconds));
+        let _ = std::fs::remove_file(&path);
+        Ok((model.id, done?.text))
+    })
+    .await?;
+    Ok(Json(json!({
+        "id": format!("chatcmpl-{}", random_hex(12)),
+        "object": "chat.completion",
+        "created": Utc::now().timestamp(),
+        "model": answer.0,
+        "choices": [{
+            "index": 0,
+            "finish_reason": "stop",
+            "message": { "role": "assistant", "content": answer.1 },
+        }],
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_text_can_not_inject() {
+        let values = [("a", "{b}<".to_string()), ("b", "x".to_string())];
+        assert_eq!(fill("{a} {b} {c} {", &values), "{b}< x {c} {");
+        assert_eq!(
+            escape("<b a='1' c=\"2\">&"),
+            "&lt;b a=&#39;1&#39; c=&quot;2&quot;&gt;&amp;"
+        );
+        assert_eq!(
+            corrections("It was now <i>", "It was not"),
+            "It was <del>now</del> <del>&lt;i&gt;</del> <ins>not</ins>"
+        );
+    }
+}

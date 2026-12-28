@@ -1,0 +1,45 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --no-default-features --all-targets
+      - run: cargo test --locked --no-default-features
+      - run: sh -n packaging/install.sh
+
+  # The real engine, on real speech
+  speech:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --locked --release
+      - uses: actions/cache@v5
+        with:
+          path: models
+          key: models-${{ hashFiles('src/models.rs') }}
+      - run: target/release/voice-note download nano
+      - run: tests/speech.sh target/release/voice-note
+
+  proof:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          curl -sSfL -o /tmp/lean.tar.zst https://github.com/leanprover/lean4/releases/download/v4.15.0/lean-4.15.0-linux.tar.zst
+          tar --zstd -xf /tmp/lean.tar.zst -C /tmp
+          /tmp/lean-4.15.0-linux/bin/lean proofs/evidence_chain.lean
