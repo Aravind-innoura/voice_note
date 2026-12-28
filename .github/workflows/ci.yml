@@ -9,13 +9,14 @@ permissions:
 
 env:
   RUSTFLAGS: -D warnings
+  RUST: 1.101.0 # fixed, so that new lints don't break the build
 
 jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: rustup toolchain install $RUST --profile minimal --component clippy,rustfmt && rustup default $RUST
       - run: cargo fmt --check
       - run: cargo clippy --locked --no-default-features --all-targets
       - run: cargo test --locked --no-default-features
@@ -26,7 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --locked --release
       - uses: actions/cache@v5
         with:

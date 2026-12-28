@@ -190,6 +190,7 @@ pub fn router(app: Arc<App>) -> Router {
             get(|| async { script(include_str!("../web/login.js")) }),
         )
         .route("/style.css", get(style))
+        .route("/icon.svg", get(icon))
         .route("/healthz", get(health))
         .fallback(|| async { Fail::Status(StatusCode::NOT_FOUND, "Not found.") })
         .layer(DefaultBodyLimit::max(MAX_BODY))
@@ -269,6 +270,14 @@ async fn style() -> Response {
     (
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
         include_str!("../web/style.css"),
+    )
+        .into_response()
+}
+
+async fn icon() -> Response {
+    (
+        [(header::CONTENT_TYPE, "image/svg+xml")],
+        include_str!("../web/icon.svg"),
     )
         .into_response()
 }

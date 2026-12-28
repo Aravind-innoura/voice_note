@@ -207,7 +207,7 @@ impl Flagger {
                 }
             }
         }
-        m.word_error_rate = (m.words > 0).then(|| edits as f64 / m.words as f64);
+        m.word_error_rate = (m.words > 0).then_some(edits as f64 / m.words as f64);
         m.highlight_mcc = m.highlights.mcc();
         m
     }
