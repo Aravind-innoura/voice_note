@@ -3,7 +3,7 @@
 How to take a spoken incident statement on a tablet. The last part,
 [Looking after the box](#looking-after-the-box), is for the person who runs the system.
 
-The people and the incident in the pictures are invented.
+The people, incidents and photos in the pictures are invented.
 
 **Contents:** [The short version](#the-short-version) ·
 [First time on a tablet](#first-time-on-a-tablet) · [1. Add photos](#1-add-photos) ·
@@ -28,6 +28,8 @@ not alert anyone.
 
 ## First time on a tablet
 
+![The login page with the access code](images/login.png)
+
 1. Open the address you were given, such as `https://192.168.1.20:8443`.
 2. The browser may warn that the connection is not private. Ask the person who runs the
    system whether this is expected on your site before you continue.
@@ -35,8 +37,7 @@ not alert anyone.
 4. When you record for the first time, the browser asks for the microphone. Allow it.
 
 Anyone who can use a logged-in tablet can open every sealed statement, with its voice
-and photos. Lock the
-screen when you put it down.
+and photos. Lock the screen when you put it down.
 
 ## 1. Add photos
 
@@ -59,7 +60,7 @@ together. For a separate voice note about each picture, make one statement for e
 
 ## 2. Record
 
-![The Record screen with a finished recording, ready to transcribe](images/record.png)
+![Recording, with the time and the Stop button](images/recording.png)
 
 1. Tell the speaker that their voice is being recorded and why. Tick the box only if
    they agree.
@@ -70,6 +71,8 @@ together. For a separate voice note about each picture, make one statement for e
    they were doing, and what they saw.
 4. Press **Stop recording**, and play a little of it to check that the voice is clear.
 5. Press **Transcribe**, or **Record again** if the sound is bad.
+
+![A finished recording, ready to transcribe](images/record.png)
 
 For good text:
 
@@ -114,20 +117,23 @@ investigator decides.
 **A sealed statement can't be edited.** If you find a mistake later, record a new
 statement and say which one it corrects.
 
-**Start over** discards the photos, the recording and the text. The box deletes its copy after 7 days.
+**Start over** discards the photos, the recording and the text. The box deletes its
+copy after 7 days.
 
-After sealing you see the statement's number, such as `20261229-5c22b495`. Write it in
+![A sealed statement with its number, and the list of sealed statements](images/sealed.png)
+
+After sealing you see the statement's number, such as `20261229-b7011360`. Write it in
 the incident report. Then press **Open report** or **New statement**.
 
 ## 5. Read a report
 
 Sealed statements are listed at the bottom of the first page. Tap a name to open one.
 
-![A report with the recording, the text, the ICAM draft and the corrections](images/report.png)
+![A report with the recording, the text, the photos, the ICAM draft and the corrections](images/report.png)
 
 - **Evidence check passed** means that the recording, the photos, the text and the names
-  are the same as when they were sealed. It does not mean that the statement is true, or prove
-  who typed the names.
+  are the same as when they were sealed. It does not mean that the statement is true, or
+  prove who typed the names.
 - **Corrections to the machine text** shows what people changed: removed words are
   crossed out and added words are underlined.
 - **Tap a photo** to see it in full size.
@@ -138,15 +144,27 @@ anything. Tell the person who runs the system.
 
 ## 6. Search
 
-![Search results with the passage, the recording and the photos](images/search.png)
-
 Tap **Search statements and photos** on the first page.
+
+### With words
+
+![Search results for "man slipped off a ladder"](images/search.png)
 
 - **Describe what happened** in your own words, such as "man fell from a ladder". It
   finds statements that mean the same, and photos that show it.
 - **Enter a tag**, such as GD-207, to find the statements that mention it.
-- **Search with a photo** to find photos that look like it. Under a photo that was found,
-  **Find photos like this one** does the same.
+
+The first list shows statements, and a second list below it shows photos.
+
+### With a photo
+
+![The photo that looks most like the one that was sent](images/search-photo.png)
+
+Choose a photo and press **Search with this photo** to find photos that look like it.
+Your photo is only used for the search and is not kept. Under a photo that was found,
+**Find photos like this one** searches again with that one.
+
+### Reading the results
 
 Press play to hear the recording from the passage that was found. The words are always
 those of the sealed statement.
@@ -199,8 +217,8 @@ journalctl -u voice-note --since today
 curl -k https://localhost:8443/healthz
 ```
 
-The last one answers `"ok": true`, and counts how often the speech engine failed since
-the server started. A number that keeps rising usually means too little memory or too
+The last one answers `"ok": true`, and counts how often the speech engine and the
+search failed since the server started. A number that keeps rising usually means too little memory or too
 little CPU time.
 
 ### Check the evidence
@@ -219,7 +237,8 @@ If the check fails, copy the whole folder somewhere safe before you do anything 
 ### Back up
 
 Copy all of `/var/lib/voice-note/statements` to an encrypted place. It holds voices,
-photos and names, and also the access code. The models and the folder `search-1` don't need a backup.
+photos and names, and also the access code. The models and the folder
+`search-1` don't need a backup.
 
 ### Change settings
 

@@ -9,7 +9,16 @@ a photo.
 It is one Rust program that runs on a CPU, next to other work. No GPU and no cloud:
 nothing leaves the machine once a model is downloaded.
 
-**[User guide](docs/user-guide.md)**: how to take a statement, and how to look after the box.
+**[User guide](docs/user-guide.md)**: how to take a statement, search, and look after the
+box.
+
+| 1. Add photos and record | 2. Correct the words that matter most |
+| --- | --- |
+| <img src="docs/images/photos.png" width="400" alt="Two photos added to a statement"><br><img src="docs/images/recording.png" width="400" alt="Recording a statement"> | <img src="docs/images/correct.png" width="400" alt="The text with negations, numbers, equipment and places highlighted"> |
+| **3. Sign and seal** | **4. Find it again** |
+| <img src="docs/images/seal.png" width="400" alt="Names of the speaker and the person who checked"><br><img src="docs/images/sealed.png" width="400" alt="A sealed statement and the list of statements"> | <img src="docs/images/search.png" width="400" alt="Search results with the passage, the recording and the photo"> |
+
+The people, incidents and pictures in the screenshots are invented.
 
 ## Try it
 

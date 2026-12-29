@@ -98,6 +98,7 @@ label.tick {
   gap: 12px;
   font-weight: 400;
   align-items: flex-start;
+  margin-bottom: 12px;
 }
 input[type="text"],
 textarea {
