@@ -163,6 +163,63 @@ $("send").onclick = async () => {
     $("wait").hidden = true;
   }
 };
+// Photos stay on the tablet until sealing, as the camera made them
+const photos = [];
+let sealing = false;
+function showPhotos() {
+  $("photos").replaceChildren(
+    ...photos.map((p, i) => {
+      const f = el("figure"),
+        b = el("button", "plain", "Remove");
+      p.small.setAttribute("role", "img");
+      p.small.setAttribute("aria-label", "Photo " + (i + 1));
+      b.setAttribute("aria-label", "Remove photo " + (i + 1));
+      b.disabled = sealing;
+      b.onclick = () => {
+        photos.splice(i, 1);
+        showPhotos();
+      };
+      f.append(p.small, b);
+      return f;
+    }),
+  );
+  $("photos").hidden = !photos.length;
+  $("snap").disabled = $("choose").disabled = sealing || photos.length >= 10;
+}
+async function addPhotos(input) {
+  const files = [...input.files];
+  fail("");
+  for (const f of files) {
+    if (photos.length >= 10) {
+      fail("A statement can have 10 photos. The others were not added.");
+      break;
+    }
+    if (f.size > 25e6) {
+      fail("A photo is larger than 25 MB. Use a smaller one.");
+      continue;
+    }
+    try {
+      // Read it now: a phone may take the file away later
+      const blob = new Blob([await f.arrayBuffer()], { type: f.type });
+      if (!/^image\/(jpeg|png)$/.test(f.type)) throw Error();
+      const image = await createImageBitmap(blob),
+        small = el("canvas"),
+        k = Math.min(1, 320 / Math.max(image.width, image.height));
+      small.width = Math.max(1, image.width * k);
+      small.height = Math.max(1, image.height * k);
+      small.getContext("2d").drawImage(image, 0, 0, small.width, small.height);
+      image.close();
+      photos.push({ blob, small });
+    } catch (e) {
+      fail("A photo can't be read. Use a JPEG or PNG file.");
+    }
+  }
+  input.value = "";
+  showPhotos();
+}
+$("snap").onclick = () => $("camera").click();
+$("choose").onclick = () => $("album").click();
+for (const i of ["camera", "album"]) $(i).onchange = () => addPhotos($(i));
 let until = 0;
 function hear(t) {
   const a = $("play2");
@@ -229,6 +286,7 @@ $("text").oninput = () => {
 };
 const ok = () =>
   ($("seal").disabled = !(
+    !sealing &&
     $("checked").checked &&
     $("text").value.trim() &&
     $("speaker").value.trim() &&
@@ -237,19 +295,28 @@ const ok = () =>
 for (const i of ["speaker", "reviewer", "checked"]) $(i).oninput = ok;
 $("seal").onclick = async () => {
   fail("");
-  $("seal").disabled = true;
+  const body = JSON.stringify({
+    text: $("text").value,
+    speaker: $("speaker").value,
+    reviewer: $("reviewer").value,
+    checked: $("checked").checked,
+    consent: $("consent").checked,
+    photos: photos.length,
+  });
+  busy(true);
   try {
+    for (const [i, p] of photos.entries())
+      await api("api/statements/" + id + "/photos/" + (i + 1), {
+        method: "POST",
+        headers: { "X-Statement": "1", "Content-Type": p.blob.type },
+        body: p.blob,
+      });
     const r = await api("api/statements/" + id + "/seal", {
       method: "POST",
       headers: H,
-      body: JSON.stringify({
-        text: $("text").value,
-        speaker: $("speaker").value,
-        reviewer: $("reviewer").value,
-        checked: $("checked").checked,
-        consent: $("consent").checked,
-      }),
+      body,
     });
+    $("s0").hidden = true;
     $("s2").hidden = $("s3").hidden = true;
     $("s4").hidden = false;
     $("done").textContent = "Saved as " + r.id;
@@ -259,9 +326,18 @@ $("seal").onclick = async () => {
     list();
   } catch (e) {
     fail(e.message);
-    ok();
+  } finally {
+    busy(false);
   }
 };
+function busy(on) {
+  sealing = on;
+  $("seal").textContent = on ? "Sealing" : "Seal statement";
+  for (const i of ["text", "speaker", "reviewer", "checked", "drop"])
+    $(i).disabled = on;
+  showPhotos();
+  ok();
+}
 $("next").onclick = () => location.reload();
 $("drop").onclick = () => {
   if (confirm("Discard this recording and its text?")) location.reload();
@@ -331,6 +407,9 @@ async function list() {
               ", " +
               Math.round(x.seconds) +
               " s, " +
+              (x.photos
+                ? x.photos + (x.photos > 1 ? " photos, " : " photo, ")
+                : "") +
               x.id,
           ),
         );

@@ -6,17 +6,18 @@ How to take a spoken incident statement on a tablet. The last part,
 The people and the incident in the pictures are invented.
 
 **Contents:** [The short version](#the-short-version) ·
-[First time on a tablet](#first-time-on-a-tablet) · [1. Record](#1-record) ·
-[2. Correct the text](#2-correct-the-text) · [3. Sign and seal](#3-sign-and-seal) ·
-[4. Read a report](#4-read-a-report) · [If something goes wrong](#if-something-goes-wrong) ·
+[First time on a tablet](#first-time-on-a-tablet) · [1. Add photos](#1-add-photos) ·
+[2. Record](#2-record) · [3. Correct the text](#3-correct-the-text) ·
+[4. Sign and seal](#4-sign-and-seal) · [5. Read a report](#5-read-a-report) · [If something goes wrong](#if-something-goes-wrong) ·
 [Looking after the box](#looking-after-the-box)
 
 ## The short version
 
-1. Ask the speaker to agree to be recorded, and tick the box.
-2. Record what happened. Up to 5 minutes.
-3. Listen again and fix every wrong word. Check **no / not** and the numbers first.
-4. Enter both names and seal.
+1. Take photos, if you need any.
+2. Ask the speaker to agree to be recorded, and tick the box.
+3. Record what happened. Up to 5 minutes.
+4. Listen again and fix every wrong word. Check **no / not** and the numbers first.
+5. Enter both names and seal.
 
 **Do not reload or close the page before you seal.** The page can't open an unfinished
 statement again, so you would have to start over.
@@ -32,10 +33,30 @@ not alert anyone.
 3. Enter the access code and press **Open**. The tablet stays logged in for a year.
 4. When you record for the first time, the browser asks for the microphone. Allow it.
 
-Anyone who can use a logged-in tablet can read and hear every sealed statement. Lock the
+Anyone who can use a logged-in tablet can open every sealed statement, with its voice
+and photos. Lock the
 screen when you put it down.
 
-## 1. Record
+## 1. Add photos
+
+![The Photos section with two pictures added](images/photos.png)
+
+Photos are optional. The voice note you record next belongs to them, and they are sealed
+together. For a separate voice note about each picture, make one statement for each.
+
+1. Press **Take a photo** to use the camera, or **Choose photos** for pictures already on
+   the tablet. JPEG and PNG work, up to 10 photos of 25 MB each.
+2. Press **Remove** to take a photo off again.
+
+- **Take the photos before you record.** On some tablets, opening the camera can reload
+  the page, and everything on it would be lost.
+- Only take photos where it is safe and the site allows it. In hazardous areas an
+  ordinary tablet or phone may be forbidden.
+- Leave out people's faces and injuries unless the investigation needs them.
+- The photo file is kept exactly as it was. It can hold the time and the place where it
+  was taken.
+
+## 2. Record
 
 ![The Record screen with a finished recording, ready to transcribe](images/record.png)
 
@@ -57,7 +78,7 @@ For good text:
 
 **Use an audio file** takes a recording made on another device, also up to 5 minutes.
 
-## 2. Correct the text
+## 3. Correct the text
 
 ![The correction screen, with negations, numbers, equipment and places highlighted](images/correct.png)
 
@@ -79,7 +100,7 @@ Under the text is a draft for the ICAM investigation. It sorts the speaker's sen
 by keyword and often puts one in the wrong group. You don't need to fix it: the
 investigator decides. It only knows English.
 
-## 3. Sign and seal
+## 4. Sign and seal
 
 ![The Sign and seal screen with both names filled in](images/seal.png)
 
@@ -92,22 +113,23 @@ investigator decides. It only knows English.
 **A sealed statement can't be edited.** If you find a mistake later, record a new
 statement and say which one it corrects.
 
-**Start over** discards the recording and the text. The box deletes its copy after 7 days.
+**Start over** discards the photos, the recording and the text. The box deletes its copy after 7 days.
 
-After sealing you see the statement's number, such as `20261229-bed8b7f1`. Write it in
+After sealing you see the statement's number, such as `20261229-5c22b495`. Write it in
 the incident report. Then press **Open report** or **New statement**.
 
-## 4. Read a report
+## 5. Read a report
 
 Sealed statements are listed at the bottom of the first page. Tap a name to open one.
 
 ![A report with the recording, the text, the ICAM draft and the corrections](images/report.png)
 
-- **Evidence check passed** means that the recording, the text and the names are the
-  same as when they were sealed. It does not mean that the statement is true, or prove
+- **Evidence check passed** means that the recording, the photos, the text and the names
+  are the same as when they were sealed. It does not mean that the statement is true, or prove
   who typed the names.
 - **Corrections to the machine text** shows what people changed: removed words are
   crossed out and added words are underlined.
+- **Tap a photo** to see it in full size.
 - To keep a copy on paper or as a PDF, use the browser's print function.
 
 If it says **Evidence check failed**, don't use the statement and don't try to repair
@@ -123,6 +145,7 @@ anything. Tell the person who runs the system.
 | No speech was heard, or no speech was found | Check that the microphone isn't covered. Record again, closer to it |
 | The recording is longer than 5 minutes | Record it in parts |
 | This file can't be read as audio | Try another format, such as WAV, MP3 or M4A |
+| A photo can't be read | Use a JPEG or PNG file. Some phones save HEIC files: choose "Most compatible" in the camera settings |
 | The model got stuck on this recording | Record it again in shorter parts |
 | The server did not answer | Keep the page open. Check the tablet's Wi-Fi, wait a minute and press the button again |
 | Something failed on the server | Keep the page open and press the button again. If it fails twice, tell the person who runs the system |
@@ -172,8 +195,8 @@ If the check fails, copy the whole folder somewhere safe before you do anything 
 
 ### Back up
 
-Copy all of `/var/lib/voice-note/statements` to an encrypted place. It holds voices and
-names, and also the access code. The models don't need a backup.
+Copy all of `/var/lib/voice-note/statements` to an encrypted place. It holds voices,
+photos and names, and also the access code. The models don't need a backup.
 
 ### Change settings
 

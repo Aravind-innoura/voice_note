@@ -133,9 +133,18 @@ fn records_corrects_and_seals() {
             400
         );
     }
+    let photo = b"\xff\xd8\xff a photo";
+    let photos = format!("/api/statements/{id}/photos");
+    assert_eq!(s.post(&format!("{photos}/1"), b"<svg>").0, 400);
+    assert_eq!(s.post(&format!("{photos}/1"), photo).0, 200);
+    let mut large = photo.to_vec();
+    large.resize(24_000_000, 0); // larger than any recording
+    assert_eq!(s.post(&format!("{photos}/2"), &large).0, 200);
+    let mut body: Value = serde_json::from_slice(&seal("It was not safe.")).unwrap();
+    body["photos"] = json!(1);
     let (status, done) = s.post(
         &format!("/api/statements/{id}/seal"),
-        &seal("It was not safe."),
+        body.to_string().as_bytes(),
     );
     assert_eq!(status, 200, "{done}");
     assert_eq!(
@@ -149,6 +158,14 @@ fn records_corrects_and_seals() {
     assert!(report.contains("Evidence check passed") && report.contains("&lt;b&gt;A"));
     assert!(!report.contains("<b>A</b>") && report.contains(done["hash"].as_str().unwrap()));
     assert_eq!(s.get(&format!("/audio/{id}")).1, wav(3));
+    assert!(report.contains(&format!("/photo/{id}/1")));
+    assert!(
+        !report.contains(&format!("/photo/{id}/2")),
+        "taken off again"
+    );
+    assert_eq!(s.get(&format!("/photo/{id}/1")), (200, photo.to_vec()));
+    assert_eq!(s.get(&format!("/photo/{id}/2")).0, 404);
+    assert_eq!(s.post(&format!("{photos}/1"), photo).0, 400, "sealed");
 
     // Someone edits the text on disk
     std::fs::write(s.data.path().join(id).join("corrected.txt"), "It was safe.").unwrap();

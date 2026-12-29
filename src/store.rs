@@ -21,6 +21,8 @@ use std::sync::Mutex;
 
 const FILES: [&str; 4] = ["audio.wav", "raw.txt", "corrected.txt", "record.json"];
 const DRAFT: &str = "draft.json";
+/// Photos of one statement, at most.
+pub const MAX_PHOTOS: usize = 10;
 /// Recordings that were never sealed are deleted after this many days.
 const DRAFT_DAYS: u64 = 7;
 
@@ -72,6 +74,19 @@ pub struct Entry {
     pub hash: String,
 }
 
+impl Entry {
+    /// The names of the photos, in the order they were added.
+    pub fn photos(&self) -> Vec<&str> {
+        let mut names: Vec<(usize, &str)> = self
+            .files
+            .keys()
+            .filter_map(|k| Some((photo_number(k)?, k.as_str())))
+            .collect();
+        names.sort_unstable();
+        names.into_iter().map(|(_, name)| name).collect()
+    }
+}
+
 fn sha(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
 }
@@ -88,6 +103,15 @@ fn is_id(id: &str) -> bool {
         && b[9..]
             .iter()
             .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The number of a photo from its file name, such as `photo-1.jpg`.
+fn photo_number(name: &str) -> Option<usize> {
+    let rest = name.strip_prefix("photo-")?;
+    let n = rest
+        .strip_suffix(".jpg")
+        .or_else(|| rest.strip_suffix(".png"))?;
+    (1..=MAX_PHOTOS).find(|i| i.to_string() == n)
 }
 
 pub fn random_hex(bytes: usize) -> String {
@@ -288,13 +312,61 @@ impl Store {
         Ok(serde_json::from_slice(&data)?)
     }
 
-    pub fn seal(&self, id: &str, corrected: &str, speaker: &str, reviewer: &str) -> Result<String> {
-        let _lock = self.lock()?;
+    /// The folder and draft of a statement that can still change. Call it under the lock.
+    fn unsealed(&self, id: &str) -> Result<(PathBuf, Draft)> {
         let folder = self.folder(id)?;
         if self.chain().0.iter().any(|e| e.id == id) {
             user("This statement is already sealed.")?;
         }
-        let draft = self.draft(id)?;
+        Ok((folder, self.draft(id)?))
+    }
+
+    /// Keep photo `n` until the statement is sealed. The bytes stay as the camera made
+    /// them. Sending it again replaces it, so that a tablet can safely try again.
+    pub fn add_photo(&self, id: &str, n: usize, data: &[u8]) -> Result<()> {
+        if !(1..=MAX_PHOTOS).contains(&n) {
+            user(format!("A statement can have {MAX_PHOTOS} photos."))?;
+        }
+        let kind = if data.starts_with(b"\xff\xd8\xff") {
+            "jpg"
+        } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else {
+            return user("A photo must be a JPEG or PNG file.")?;
+        };
+        let _lock = self.lock()?;
+        let (folder, _) = self.unsealed(id)?;
+        for (name, number) in photo_files(&folder)? {
+            if number == n {
+                fs::remove_file(folder.join(name))?;
+            }
+        }
+        write_safely(&folder.join(format!("photo-{n}.{kind}")), data)?;
+        Ok(())
+    }
+
+    /// Seal the statement with its photos 1 to `photos`.
+    pub fn seal(
+        &self,
+        id: &str,
+        corrected: &str,
+        speaker: &str,
+        reviewer: &str,
+        photos: usize,
+    ) -> Result<String> {
+        let _lock = self.lock()?;
+        let (folder, draft) = self.unsealed(id)?;
+        let mut names: Vec<String> = FILES.map(String::from).into();
+        for (name, number) in photo_files(&folder)? {
+            if number <= photos {
+                names.push(name);
+            } else {
+                fs::remove_file(folder.join(name))?; // taken off the statement again
+            }
+        }
+        if names.len() != FILES.len() + photos {
+            user("A photo is missing. Try again.")?;
+        }
         let record = Record {
             id: id.into(),
             speaker: speaker.into(),
@@ -314,8 +386,9 @@ impl Store {
         )?;
         sync_folder(&folder);
         let mut files = Map::new();
-        for name in FILES {
-            files.insert(name.into(), json!(sha(&fs::read(folder.join(name))?)));
+        for name in names {
+            let hash = file_hash(&folder.join(&name))?;
+            files.insert(name, json!(hash));
         }
         let mut body = Map::new();
         body.insert("event".into(), json!("sealed"));
@@ -409,6 +482,20 @@ impl Store {
         Ok(self.folder(id)?.join("audio.wav"))
     }
 
+    /// Photo `n` of a sealed statement, and its media type.
+    pub fn photo(&self, entry: &Entry, n: usize) -> Option<(PathBuf, &'static str)> {
+        let name = entry
+            .files
+            .keys()
+            .find(|name| photo_number(name) == Some(n))?;
+        let kind = if name.ends_with(".png") {
+            "image/png"
+        } else {
+            "image/jpeg"
+        };
+        Some((self.root.join(&entry.id).join(name), kind))
+    }
+
     /// Delete the content of statements older than `days`, if given, and of recordings
     /// that were never sealed. Returns how many statements were deleted.
     pub fn purge(&self, days: Option<u64>) -> Result<usize> {
@@ -467,9 +554,24 @@ fn check_line(line: &str, seq: u64, prev: &str) -> Option<Entry> {
         && body.get("prev")?.as_str()? == prev
         && matches!(entry.event.as_str(), "sealed" | "purged")
         && is_id(&entry.id)
-        && entry.files.keys().all(|k| FILES.contains(&k.as_str()))
+        && entry
+            .files
+            .keys()
+            .all(|k| FILES.contains(&k.as_str()) || photo_number(k).is_some())
         && sha(value.to_string().as_bytes()) == entry.hash;
     ok.then_some(entry)
+}
+
+/// The photos in a statement's folder: name and number.
+fn photo_files(folder: &Path) -> std::io::Result<Vec<(String, usize)>> {
+    let mut found = Vec::new();
+    for item in fs::read_dir(folder)? {
+        let name = item?.file_name().to_string_lossy().into_owned();
+        if let Some(n) = photo_number(&name) {
+            found.push((name, n));
+        }
+    }
+    Ok(found)
 }
 
 fn file_hash(path: &Path) -> std::io::Result<String> {
@@ -507,7 +609,7 @@ mod tests {
 
     fn sealed(s: &Store, text: &str) -> String {
         let id = draft(s, text);
-        s.seal(&id, text, "A", "B").unwrap();
+        s.seal(&id, text, "A", "B", 0).unwrap();
         id
     }
 
@@ -520,10 +622,36 @@ mod tests {
             s.load(&id).unwrap().corrected,
             "The sling was not inspected. गिर गया"
         );
-        assert!(s.seal(&id, "x", "A", "B").is_err());
-        assert!(s.seal("20260101-00000000", "x", "A", "B").is_err());
-        assert!(s.seal("../../etc", "x", "A", "B").is_err());
+        assert!(s.seal(&id, "x", "A", "B", 0).is_err());
+        assert!(s.seal("20260101-00000000", "x", "A", "B", 0).is_err());
+        assert!(s.seal("../../etc", "x", "A", "B", 0).is_err());
         assert_eq!(s.head().0, 1);
+    }
+
+    #[test]
+    fn photos_are_sealed_with_the_statement() {
+        let (_dir, s) = store();
+        let (jpg, png) = (b"\xff\xd8\xff one", b"\x89PNG\r\n\x1a\n two");
+        let id = draft(&s, "x");
+        s.add_photo(&id, 1, png).unwrap();
+        s.add_photo(&id, 1, jpg).unwrap(); // sent again, now as another type
+        assert!(s.seal(&id, "x", "A", "B", 2).is_err(), "photo 2 is missing");
+        s.add_photo(&id, 2, png).unwrap();
+        s.add_photo(&id, 3, jpg).unwrap(); // and then taken off
+        for (n, data) in [(0, &jpg[..]), (MAX_PHOTOS + 1, jpg), (3, b"GIF89a")] {
+            assert!(s.add_photo(&id, n, data).is_err());
+        }
+        s.seal(&id, "x", "A", "B", 2).unwrap();
+        assert!(s.verify().is_empty());
+        let entry = s.sealed().remove(0);
+        assert_eq!(entry.photos(), ["photo-1.jpg", "photo-2.png"]);
+        assert!(!s.root.join(&id).join("photo-3.jpg").exists());
+        assert!(s.add_photo(&id, 1, jpg).is_err(), "changed after sealing");
+        assert!(s.photo(&entry, 3).is_none());
+        let (path, kind) = s.photo(&entry, 2).unwrap();
+        assert_eq!((fs::read(&path).unwrap(), kind), (png.into(), "image/png"));
+        fs::write(path, jpg).unwrap();
+        assert_eq!(s.verify().len(), 1);
     }
 
     #[test]
@@ -571,7 +699,7 @@ mod tests {
             assert!(!s.verify().is_empty());
             let id = draft(&s, "x");
             assert!(
-                s.seal(&id, "x", "A", "B").is_err(),
+                s.seal(&id, "x", "A", "B", 0).is_err(),
                 "sealed on a broken chain"
             );
             s.discard(&id);
@@ -608,7 +736,7 @@ mod tests {
         let day = Local::now().date_naive() - Days::new(61);
         let old = format!("{}{}", day.format("%Y%m%d"), &new[8..]);
         fs::rename(s.root.join(&new), s.root.join(&old)).unwrap();
-        s.seal(&old, "old", "A", "B").unwrap();
+        s.seal(&old, "old", "A", "B", 0).unwrap();
         let keep = sealed(&s, "keep");
         let (forgotten, waiting) = (draft(&s, "forgotten"), draft(&s, "waiting"));
         let forgotten_old = format!("{}{}", day.format("%Y%m%d"), &forgotten[8..]);
@@ -627,7 +755,7 @@ mod tests {
         );
         // A deleted statement can't be sealed again under its old number
         fs::create_dir(s.root.join(&old)).unwrap();
-        assert!(s.seal(&old, "x", "A", "B").is_err());
+        assert!(s.seal(&old, "x", "A", "B", 0).is_err());
         assert_eq!(s.purge(Some(60)).unwrap(), 0);
         assert!(!s.root.join(&old).exists());
     }

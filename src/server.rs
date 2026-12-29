@@ -3,7 +3,7 @@
 use crate::audio::{check_wav, user, UserError, MAX_SECONDS, RATE};
 use crate::engine::Engine;
 use crate::models::{self, Model};
-use crate::store::{random_hex, Statement, Store};
+use crate::store::{random_hex, Entry, Statement, Store};
 use crate::text::{icam_draft, Flagger};
 use anyhow::Context as _;
 use axum::body::Bytes;
@@ -22,6 +22,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 const MAX_BODY: usize = (MAX_SECONDS + 5) * RATE * 2 * 3 / 2;
+
+/// The page checks the same limit first, to give a better message.
+const MAX_PHOTO: usize = 25_000_000;
 
 /// The access code for tablets, and the session it opens.
 pub struct Access {
@@ -175,11 +178,16 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/setup", get(setup))
         .route("/api/statements", get(statements).post(new_statement))
         .route("/api/statements/{id}/seal", post(seal))
+        .route(
+            "/api/statements/{id}/photos/{n}",
+            post(add_photo).layer(DefaultBodyLimit::max(MAX_PHOTO)),
+        )
         .route("/api/check", post(check))
         .route("/api/verify", post(verify))
         .route("/api/metrics", get(metrics))
         .route("/report/{id}", get(report))
         .route("/audio/{id}", get(audio))
+        .route("/photo/{id}/{n}", get(photo))
         .route("/v1/models", get(v1_models))
         .route("/v1/chat/completions", post(chat))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -342,9 +350,11 @@ async fn statements(State(app): Shared) -> Result<Json<Value>, Fail> {
             .map(|e| match app.store.load(&e.id) {
                 Ok(Statement { record: r, .. }) => json!({
                     "id": r.id, "speaker": r.speaker, "sealed_at": r.sealed_at, "seconds": r.seconds,
+                    "photos": e.photos().len(),
                 }),
                 Err(_) => json!({
                     "id": e.id, "speaker": "Content damaged", "sealed_at": e.time, "seconds": 0,
+                    "photos": e.photos().len(),
                 }),
             })
             .collect();
@@ -406,6 +416,8 @@ struct Seal {
     reviewer: String,
     checked: bool,
     consent: bool,
+    #[serde(default)]
+    photos: usize,
 }
 
 fn parse<T: for<'a> Deserialize<'a>>(body: &[u8]) -> Result<T, UserError> {
@@ -430,8 +442,20 @@ async fn seal(
     }
     let (text, speaker, reviewer) = (text.to_string(), speaker.to_string(), reviewer.to_string());
     blocking(move || {
-        let hash = app.store.seal(&id, &text, &speaker, &reviewer)?;
+        let hash = app.store.seal(&id, &text, &speaker, &reviewer, s.photos)?;
         Ok(Json(json!({ "id": id, "hash": hash })))
+    })
+    .await
+}
+
+async fn add_photo(
+    State(app): Shared,
+    Path((id, n)): Path<(String, usize)>,
+    data: Bytes,
+) -> Result<Json<Value>, Fail> {
+    blocking(move || {
+        app.store.add_photo(&id, n, &data)?;
+        Ok(Json(json!({ "ok": true })))
     })
     .await
 }
@@ -529,11 +553,14 @@ fn fill(template: &str, values: &[(&str, String)]) -> String {
     out + rest
 }
 
+fn find_sealed(app: &App, id: &str) -> Result<Entry, Fail> {
+    let found = app.store.sealed().into_iter().find(|e| e.id == id);
+    found.ok_or(Fail::Status(StatusCode::NOT_FOUND, "Unknown statement."))
+}
+
 async fn report(State(app): Shared, Path(id): Path<String>) -> Result<Response, Fail> {
     blocking(move || {
-        let Some(entry) = app.store.sealed().into_iter().find(|e| e.id == id) else {
-            return Err(Fail::Status(StatusCode::NOT_FOUND, "Unknown statement."));
-        };
+        let entry = find_sealed(&app, &id)?;
         let problems = app.store.verify_one(&id);
         let Statement {
             record: r,
@@ -569,6 +596,17 @@ async fn report(State(app): Shared, Path(id): Path<String>) -> Result<Response, 
                 format!("<h3>{}</h3>{body}", escape(&g.name))
             })
             .collect();
+        let photos: String = (1..=entry.photos().len())
+            .map(|n| {
+                let url = format!("../photo/{}/{n}", escape(&r.id));
+                format!("<a href=\"{url}\"><img src=\"{url}\" alt=\"Photo {n}\" /></a>")
+            })
+            .collect();
+        let photos = if photos.is_empty() {
+            photos
+        } else {
+            format!("<section><h2>Photos</h2><div class=photos>{photos}</div></section>")
+        };
         Ok(html(fill(
             include_str!("../web/report.html"),
             &[
@@ -582,6 +620,7 @@ async fn report(State(app): Shared, Path(id): Path<String>) -> Result<Response, 
                 ("text", escape(&corrected)),
                 ("notices", r.notices.iter().map(|n| p("note", n)).collect()),
                 ("diff", corrections(&raw, &corrected)),
+                ("photos", photos),
                 ("groups", groups),
                 ("state", state),
                 ("demo", demo),
@@ -609,6 +648,18 @@ fn corrections(raw: &str, corrected: &str) -> String {
         .join(" ")
 }
 
+async fn photo(State(app): Shared, Path((id, n)): Path<(String, usize)>) -> Result<Response, Fail> {
+    blocking(move || {
+        let entry = find_sealed(&app, &id)?;
+        let Some((path, kind)) = app.store.photo(&entry, n) else {
+            return Err(Fail::Status(StatusCode::NOT_FOUND, "Unknown photo."));
+        };
+        let data = std::fs::read(path).context("can't read a photo")?;
+        Ok(([(header::CONTENT_TYPE, kind)], data).into_response())
+    })
+    .await
+}
+
 /// Part of the recording if the browser asks for one: it needs that to jump to a word.
 async fn audio(
     State(app): Shared,
@@ -616,9 +667,7 @@ async fn audio(
     headers: HeaderMap,
 ) -> Result<Response, Fail> {
     let data = blocking(move || {
-        if !app.store.sealed().iter().any(|e| e.id == id) {
-            return Err(Fail::Status(StatusCode::NOT_FOUND, "Unknown statement."));
-        }
+        find_sealed(&app, &id)?;
         Ok(std::fs::read(app.store.audio(&id)?).context("can't read a recording")?)
     })
     .await?;

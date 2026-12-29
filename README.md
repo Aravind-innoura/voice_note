@@ -1,7 +1,7 @@
 # Voice Note
 
 Spoken incident statements for industrial sites. Someone records what happened on a
-tablet, the machine writes it down, a person corrects it against the recording and
+tablet, with photos if they help, the machine writes it down, a person corrects it against the recording and
 signs it, and the result is sealed so that any later change shows.
 
 It is one Rust program that runs on a CPU, next to other work. No GPU and no cloud:
@@ -77,7 +77,7 @@ The engine runs at low priority on 2 cores and frees its memory after 10 idle mi
 
 ## Evidence
 
-Each statement keeps the recording, the machine's text, the corrected text and the
+Each statement keeps the recording, the photos, the machine's text, the corrected text and the
 record. `ledger.jsonl` chains their SHA-256 hashes. Every file is checked at the start
 and once a day, and on demand:
 
@@ -93,7 +93,7 @@ same ledger, if nobody can find a SHA-256 collision. What this does **not** cove
 - The names of the speaker and the reviewer are typed, not proven.
 - The machine's clock is trusted.
 
-The ledger never holds words or voice, so old content can be deleted while the chain
+The ledger never holds words, voice or photos, so old content can be deleted while the chain
 still verifies. That is off until you set `VOICE_NOTE_RETENTION_DAYS`. Recordings that
 were never sealed are always deleted after 7 days.
 

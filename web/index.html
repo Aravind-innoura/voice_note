@@ -5,12 +5,40 @@
   ><link rel="icon" href="icon.svg" /><link rel="stylesheet" href="style.css" />
   <main>
     <h1>Incident statements</h1>
-    <p class="soft">Record what happened, correct the text, then seal it.</p>
+    <p class="soft">
+      Take photos, record what happened, correct the text, then seal it.
+    </p>
     <p id="demo" class="note" hidden>
       Demo mode. The text is a fixed example, not what you say. Start the server
       with a speech engine to use it for real.
     </p>
     <div id="err" role="alert" hidden></div>
+
+    <section id="s0">
+      <h2>Photos</h2>
+      <p class="soft">
+        If you need photos, add them before you record. They are sealed together
+        with the voice and the text. Up to 10.
+      </p>
+      <div id="photos" class="photos" hidden></div>
+      <div class="row">
+        <button id="snap" class="plain">Take a photo</button
+        ><button id="choose" class="plain">Choose photos</button
+        ><input
+          type="file"
+          id="camera"
+          accept="image/jpeg,image/png"
+          capture="environment"
+          hidden
+        /><input
+          type="file"
+          id="album"
+          accept="image/jpeg,image/png"
+          multiple
+          hidden
+        />
+      </div>
+    </section>
 
     <section id="s1">
       <h2>Record</h2>
