@@ -17,8 +17,8 @@
     <section id="s0">
       <h2>Photos</h2>
       <p class="soft">
-        If you need photos, add them before you record. They are sealed together
-        with the voice and the text. Up to 10.
+        If you need photos, add them before you record. You can mark a part of a
+        photo and say what it shows. Up to 10 photos.
       </p>
       <div id="photos" class="photos" hidden></div>
       <div class="row">
@@ -40,6 +40,40 @@
       </div>
     </section>
 
+    <dialog id="editor" aria-labelledby="edit_title">
+      <h2 id="edit_title">Mark the photo</h2>
+      <p class="soft">
+        Draw a rectangle around the part you want to talk about. Tap a number
+        below to change a note.
+      </p>
+      <div id="err2" role="alert" hidden></div>
+      <canvas id="board"></canvas>
+      <div id="chips" class="row"></div>
+      <div id="notebox" hidden>
+        <label class="tick"
+          ><input type="checkbox" id="consent2" /><span
+            >The speaker knows this is being recorded and agrees.</span
+          ></label
+        >
+        <div class="row">
+          <button id="nrec" class="rec" disabled>Record note</button
+          ><span id="ntime" class="time" aria-live="off" hidden>0:00</span>
+          <button id="nremove" class="plain">Remove this rectangle</button>
+        </div>
+        <p id="nwait" role="status" hidden>Transcribing.</p>
+        <div id="nready" hidden>
+          <label for="nplay">Note</label><audio id="nplay" controls></audio>
+          <label for="ntext">Listen, and fix every word that is wrong</label
+          ><textarea id="ntext" spellcheck="true"></textarea>
+          <p id="nmarked"></p>
+        </div>
+      </div>
+      <div class="row">
+        <button id="whole" class="plain">Mark the whole photo</button
+        ><button id="close">Done</button>
+      </div>
+    </dialog>
+
     <section id="s1">
       <h2>Record</h2>
       <label class="tick"
@@ -57,7 +91,7 @@
       </p>
       <div class="row">
         <button id="rec" class="rec" disabled>Start recording</button
-        ><span id="time" aria-live="off" hidden>0:00</span>
+        ><span id="time" class="time" aria-live="off" hidden>0:00</span>
         <button id="pick" class="plain" disabled>Use an audio file</button
         ><input type="file" id="file" accept="audio/*" hidden />
       </div>
@@ -109,8 +143,8 @@
       ><input type="text" id="reviewer" autocomplete="off" />
       <label class="tick"
         ><input type="checkbox" id="checked" /><span
-          >I compared the whole text with the recording, including the
-          highlighted words.</span
+          >I compared the whole text and the photo notes with the recordings,
+          including the highlighted words.</span
         ></label
       >
       <p class="soft">After sealing, the text can't be edited.</p>

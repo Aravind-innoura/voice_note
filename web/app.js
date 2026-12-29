@@ -2,9 +2,11 @@ const $ = (i) => document.getElementById(i),
   H = { "X-Statement": "1", "Content-Type": "application/json" };
 let wav, url, id, recorder, timer, checking;
 const fail = (m) => {
-  $("err").textContent = m;
-  $("err").hidden = !m;
-  if (m) $("err").scrollIntoView({ block: "nearest" });
+  // An open photo covers the page
+  const e = $($("editor").open ? "err2" : "err");
+  e.textContent = m;
+  e.hidden = !m;
+  if (m) e.scrollIntoView({ block: "nearest" });
 };
 async function api(path, opt) {
   let r;
@@ -25,10 +27,13 @@ function el(t, c, s) {
 }
 const canRecord = !!(navigator.mediaDevices && window.MediaRecorder);
 $("nomic").hidden = canRecord;
-$("consent").onchange = () => {
-  $("rec").disabled = !$("consent").checked || !canRecord;
-  $("pick").disabled = !$("consent").checked;
-};
+function consented(from) {
+  const yes = $(from).checked;
+  $("consent").checked = $("consent2").checked = yes;
+  $("rec").disabled = $("nrec").disabled = !yes || !canRecord;
+  $("pick").disabled = !yes;
+}
+for (const i of ["consent", "consent2"]) $(i).onchange = () => consented(i);
 async function toWav(blob) {
   const ctx = new AudioContext();
   let b;
@@ -83,7 +88,8 @@ async function use(blob) {
     fail(e.message);
   }
 }
-$("rec").onclick = async () => {
+// Record until the button is pressed again, or for `limit` seconds
+async function record(button, time, limit, done) {
   if (recorder) {
     recorder.stop();
     return;
@@ -99,32 +105,46 @@ $("rec").onclick = async () => {
     return;
   }
   const parts = [],
+    name = button.textContent,
     t0 = Date.now();
   recorder = new MediaRecorder(stream);
   recorder.ondataavailable = (e) => parts.push(e.data);
   recorder.onstop = () => {
     clearInterval(timer);
     stream.getTracks().forEach((t) => t.stop());
-    $("rec").textContent = "Start recording";
-    $("time").hidden = true;
-    $("pick").disabled = false;
+    button.textContent = name;
+    time.hidden = true;
     const type = recorder.mimeType;
     recorder = null;
-    use(new Blob(parts, { type }));
+    done(new Blob(parts, { type }));
   };
   recorder.start();
-  $("rec").textContent = "Stop recording";
-  $("ready").hidden = true;
-  $("pick").disabled = true;
-  $("time").textContent = "0:00";
-  $("time").hidden = false;
+  button.textContent = "Stop recording";
+  time.textContent = "0:00";
+  time.hidden = false;
   timer = setInterval(() => {
     const s = Math.floor((Date.now() - t0) / 1000);
-    $("time").textContent =
+    time.textContent =
       Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
-    if (s >= 300 && recorder) recorder.stop();
+    if (s >= limit && recorder) recorder.stop();
   }, 250);
+}
+$("rec").onclick = async () => {
+  await record($("rec"), $("time"), 300, (blob) => {
+    $("pick").disabled = false;
+    use(blob);
+  });
+  if (recorder && recorder.state === "recording") {
+    $("ready").hidden = true;
+    $("pick").disabled = true;
+  }
 };
+const transcribe = (body) =>
+  api("api/statements?choice=" + encodeURIComponent($("model").value), {
+    method: "POST",
+    headers: { "X-Statement": "1", "Content-Type": "audio/wav" },
+    body,
+  });
 $("pick").onclick = () => $("file").click();
 $("file").onchange = () => {
   if ($("file").files[0]) use($("file").files[0]);
@@ -140,14 +160,7 @@ $("send").onclick = async () => {
   $("wait").hidden = false;
   $("rec").disabled = $("pick").disabled = true;
   try {
-    const r = await api(
-      "api/statements?choice=" + encodeURIComponent($("model").value),
-      {
-        method: "POST",
-        headers: { "X-Statement": "1", "Content-Type": "audio/wav" },
-        body: wav,
-      },
-    );
+    const r = await transcribe(wav);
     id = r.id;
     $("text").value = r.text;
     $("notices").replaceChildren(...r.notices.map((n) => el("p", "note", n)));
@@ -158,33 +171,225 @@ $("send").onclick = async () => {
   } catch (e) {
     fail(e.message);
     $("ready").hidden = false;
-    $("consent").onchange();
+    consented("consent");
   } finally {
     $("wait").hidden = true;
   }
 };
-// Photos stay on the tablet until sealing, as the camera made them
+// Photos stay on the tablet until sealing, as the camera made them. Each has `marks`:
+// a rectangle, and what was said about it
 const photos = [];
 let sealing = false;
+const numbered = () => {
+  let n = 0;
+  for (const p of photos) for (const m of p.marks) m.n = ++n;
+};
 function showPhotos() {
+  numbered();
   $("photos").replaceChildren(
     ...photos.map((p, i) => {
       const f = el("figure"),
+        c = el("canvas"),
+        a = el("button", "", "Mark and describe"),
         b = el("button", "plain", "Remove");
-      p.small.setAttribute("role", "img");
-      p.small.setAttribute("aria-label", "Photo " + (i + 1));
+      c.width = p.small.width;
+      c.height = p.small.height;
+      c.getContext("2d").drawImage(p.small, 0, 0);
+      p.marks.forEach((m) => frame(c, m.box, m.n));
+      c.setAttribute("role", "img");
+      c.setAttribute("aria-label", "Photo " + (i + 1));
       b.setAttribute("aria-label", "Remove photo " + (i + 1));
-      b.disabled = sealing;
+      a.disabled = b.disabled = sealing;
+      a.onclick = () => edit(p);
       b.onclick = () => {
+        if (p.marks.length && !confirm("Remove this photo and its notes?"))
+          return;
         photos.splice(i, 1);
+        changed();
         showPhotos();
       };
-      f.append(p.small, b);
+      f.append(c, a, b);
+      p.marks.forEach((m) => f.append(el("p", "q", m.n + ". " + m.text)));
       return f;
     }),
   );
   $("photos").hidden = !photos.length;
   $("snap").disabled = $("choose").disabled = sealing || photos.length >= 10;
+}
+// A rectangle on a canvas, wide enough to see on any picture
+function frame(c, b, n) {
+  const g = c.getContext("2d"),
+    u = Math.max(c.width, c.height) / 300,
+    r = [b.x * c.width, b.y * c.height, b.width * c.width, b.height * c.height];
+  g.lineWidth = u * 3;
+  g.strokeStyle = "#fff";
+  g.strokeRect(...r);
+  g.lineWidth = u * 1.5;
+  g.strokeStyle = "#c4161c";
+  g.strokeRect(...r);
+  if (!n) return;
+  g.font = "bold " + u * 14 + "px sans-serif";
+  const w = g.measureText(n).width + u * 8;
+  g.fillStyle = "#c4161c";
+  g.fillRect(r[0], r[1], w, u * 18);
+  g.fillStyle = "#fff";
+  g.fillText(n, r[0] + u * 4, r[1] + u * 14);
+}
+let photo, picture, mark, start;
+async function edit(p) {
+  photo = p;
+  mark = null;
+  picture = await createImageBitmap(p.blob);
+  const k = Math.min(1, 1600 / Math.max(picture.width, picture.height));
+  $("board").width = Math.max(1, picture.width * k);
+  $("board").height = Math.max(1, picture.height * k);
+  $("editor").showModal();
+  fail("");
+  draw();
+}
+function draw(box) {
+  if (!photo) return;
+  const c = $("board");
+  numbered();
+  c.getContext("2d").drawImage(picture, 0, 0, c.width, c.height);
+  photo.marks.forEach((m) => frame(c, m.box, m.n));
+  if (box) frame(c, box);
+  $("chips").replaceChildren(
+    ...photo.marks.map((m) => {
+      const b = el("button", m === mark ? "" : "plain", "Note " + m.n);
+      b.disabled = !!recorder || busyNote;
+      b.onclick = () => choose(m);
+      return b;
+    }),
+  );
+}
+let busyNote = false;
+function choose(m) {
+  if (!photo) return;
+  mark = m;
+  $("notebox").hidden = !m;
+  $("nready").hidden = !m || !m.id;
+  $("nrec").textContent = m && m.id ? "Record again" : "Record note";
+  if (m && m.id) {
+    $("nplay").src = m.url;
+    $("ntext").value = m.text;
+    checkNote();
+  }
+  draw();
+}
+// Rectangles without words are not kept
+function tidy() {
+  photo.marks = photo.marks.filter((m) => m.id && m.text.trim());
+}
+function add(box) {
+  tidy();
+  const total = photos.reduce((n, p) => n + p.marks.length, 0);
+  if (total >= 20) {
+    fail("A statement can have 20 photo notes.");
+    draw();
+    return;
+  }
+  const m = { box, text: "" };
+  photo.marks.push(m);
+  choose(m);
+  $("notebox").scrollIntoView({ block: "nearest" });
+}
+const at = (e) => {
+    const r = $("board").getBoundingClientRect(),
+      part = (v) => Math.min(1, Math.max(0, v));
+    return [
+      part((e.clientX - r.left) / r.width),
+      part((e.clientY - r.top) / r.height),
+    ];
+  },
+  between = ([a, b], [c, d]) => ({
+    x: Math.min(a, c),
+    y: Math.min(b, d),
+    width: Math.abs(a - c),
+    height: Math.abs(b - d),
+  });
+$("board").onpointerdown = (e) => {
+  if (recorder || busyNote || !e.isPrimary) return;
+  start = at(e);
+  $("board").setPointerCapture(e.pointerId);
+};
+$("board").onpointermove = (e) => {
+  if (start) draw(between(start, at(e)));
+};
+$("board").onpointerup = (e) => {
+  if (!start) return;
+  const box = between(start, at(e));
+  start = null;
+  // A tap is not a rectangle
+  if (box.width > 0.02 && box.height > 0.02) add(box);
+  else draw();
+};
+$("board").onpointercancel = () => {
+  start = null;
+  draw();
+};
+$("whole").onclick = () => add({ x: 0, y: 0, width: 1, height: 1 });
+$("nremove").onclick = () => {
+  photo.marks = photo.marks.filter((m) => m !== mark);
+  changed();
+  choose(null);
+};
+// While a note is recorded or transcribed, nothing else can be done with the photo
+function lock(on) {
+  busyNote = on;
+  for (const i of ["whole", "close", "nremove"]) $(i).disabled = on;
+  draw();
+}
+$("nrec").onclick = async () => {
+  const m = mark;
+  await record($("nrec"), $("ntime"), 60, async (blob) => {
+    $("nrec").disabled = true;
+    $("nwait").hidden = false;
+    try {
+      const sound = await toWav(blob),
+        r = await transcribe(sound);
+      if (m.url) URL.revokeObjectURL(m.url);
+      Object.assign(m, { id: r.id, text: r.text, notices: r.notices });
+      m.url = URL.createObjectURL(sound);
+      changed();
+      if (r.notices.length) fail(r.notices.join(" "));
+    } catch (e) {
+      fail(e.message);
+    } finally {
+      $("nwait").hidden = true;
+      consented("consent");
+      lock(false);
+      choose(m);
+    }
+  });
+  if (recorder && recorder.state === "recording") lock(true);
+};
+$("ntext").oninput = () => {
+  mark.text = $("ntext").value;
+  changed();
+  clearTimeout(checking);
+  checking = setTimeout(checkNote, 400);
+};
+async function checkNote() {
+  const m = mark;
+  if (m && m.id) await highlight(m.text, m.id, $("nmarked"), $("nplay"));
+}
+$("close").onclick = () => $("editor").close();
+$("editor").oncancel = (e) => {
+  if (recorder || busyNote) e.preventDefault();
+};
+$("editor").onclose = () => {
+  $("nplay").pause();
+  tidy();
+  picture.close();
+  photo = mark = null;
+  $("notebox").hidden = true;
+  showPhotos();
+};
+// Whoever changes something must compare it again
+function changed() {
+  $("checked").checked = false;
+  ok();
 }
 async function addPhotos(input) {
   const files = [...input.files];
@@ -209,7 +414,7 @@ async function addPhotos(input) {
       small.height = Math.max(1, image.height * k);
       small.getContext("2d").drawImage(image, 0, 0, small.width, small.height);
       image.close();
-      photos.push({ blob, small });
+      photos.push({ blob, small, marks: [] });
     } catch (e) {
       fail("A photo can't be read. Use a JPEG or PNG file.");
     }
@@ -221,20 +426,22 @@ $("snap").onclick = () => $("camera").click();
 $("choose").onclick = () => $("album").click();
 for (const i of ["camera", "album"]) $(i).onchange = () => addPhotos($(i));
 let until = 0;
-function hear(t) {
-  const a = $("play2");
+function hear(a, t) {
   a.currentTime = Math.max(0, t[0] / 1000 - 0.7);
   until = t[1] / 1000 + 0.7;
   a.play();
 }
-$("play2").ontimeupdate = () => {
-  if (until && $("play2").currentTime >= until) {
-    until = 0;
-    $("play2").pause();
-  }
-};
-async function check() {
-  const text = $("text").value;
+for (const i of ["play2", "nplay"])
+  $(i).ontimeupdate = () => {
+    if (until && $(i).currentTime >= until) {
+      until = 0;
+      $(i).pause();
+    }
+  };
+// Show the text with the words to check. Tapping one plays it. Returns the answer of
+// the server, or nothing if the text has changed since
+async function highlight(text, id, m, player) {
+  const now = (m.asked = {});
   let r;
   try {
     r = await api("api/check", {
@@ -246,13 +453,11 @@ async function check() {
     fail(e.message);
     return;
   }
-  if (text !== $("text").value) return;
+  if (now !== m.asked) return;
   // The server counts characters, JavaScript counts UTF-16 units
-  const c = Array.from(text),
-    m = $("marked");
+  const c = Array.from(text);
   m.replaceChildren();
   let p = 0;
-  $("tap").hidden = !r.flags.some((f) => f[3]);
   for (const [a, b, k, t] of r.flags) {
     const w = el("mark", k, c.slice(a, b).join(""));
     p < a && m.append(c.slice(p, a).join(""));
@@ -261,16 +466,22 @@ async function check() {
     if (t) {
       w.tabIndex = 0;
       w.setAttribute("role", "button");
-      w.onclick = () => hear(t);
+      w.onclick = () => hear(player, t);
       w.onkeydown = (e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          hear(t);
+          hear(player, t);
         }
       };
     }
   }
   m.append(c.slice(p).join(""));
+  return r;
+}
+async function check() {
+  const r = await highlight($("text").value, id, $("marked"), $("play2"));
+  if (!r) return;
+  $("tap").hidden = !r.flags.some((f) => f[3]);
   $("draft").replaceChildren();
   for (const { name: k, sentences: v } of r.draft) {
     $("draft").append(el("h3", "", k));
@@ -302,6 +513,14 @@ $("seal").onclick = async () => {
     checked: $("checked").checked,
     consent: $("consent").checked,
     photos: photos.length,
+    notes: photos.flatMap((p, i) =>
+      p.marks.map((m) => ({
+        draft: m.id,
+        photo: i + 1,
+        ...m.box,
+        text: m.text,
+      })),
+    ),
   });
   busy(true);
   try {
@@ -340,7 +559,7 @@ function busy(on) {
 }
 $("next").onclick = () => location.reload();
 $("drop").onclick = () => {
-  if (confirm("Discard this recording and its text?")) location.reload();
+  if (confirm("Discard the photos, the recordings and the text?")) location.reload();
 };
 async function setup() {
   try {

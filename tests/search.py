@@ -51,14 +51,21 @@ def call(path, body=None, kind="application/json", headers={"X-Statement": "1"})
         return e.code, e.read()
 
 
-def seal(text, photos=()):
+def draft():
     data = struct.pack("<48000h", *(((i * 37) % 200 - 100) * 60 for i in range(48000)))
     wav = b"RIFF\0\0\0\0WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16)
     wav += b"data" + struct.pack("<I", len(data)) + data
-    new = json.loads(call("/api/statements", wav, "audio/wav")[1])["id"]
+    return json.loads(call("/api/statements", wav, "audio/wav")[1])["id"]
+
+
+def seal(text, photos=(), new=None, notes=()):
+    """Notes are (photo, text)."""
+    new = new or draft()
     for n, photo in enumerate(photos, 1):
         assert call(f"/api/statements/{new}/photos/{n}", photo, "image/png")[0] == 200
-    body = {"text": text, "speaker": "A <b>", "reviewer": "R", "checked": True, "consent": True, "photos": len(photos)}
+    body = {"text": text, "speaker": "A <b>", "reviewer": "R", "checked": True, "consent": True, "photos": len(photos),
+            "notes": [{"draft": draft(), "photo": p, "text": t, "x": 0.1, "y": 0.2, "width": 0.5, "height": 0.5}
+                      for p, t in notes]}
     assert call(f"/api/statements/{new}/seal", body)[0] == 200
     return new
 
@@ -111,6 +118,14 @@ try:
     assert find("ladder", since=(date.today() + timedelta(2)).isoformat()) == ([], [])
     ok("statements by meaning, tag and date")
 
+    # A note on a photo: found by its words, with the photo, its rectangle and its voice
+    bolts = seal("We stopped the job.", [picture(circle, BLUE)], notes=[(1, "Two bolts are missing on this flange.")])
+    ready()
+    assert find("loose or absent screws")[0][0] == bolts
+    html = call("/search?q=missing+bolts")[1].decode()
+    assert f"/note/{bolts}/1" in html and 'x="10.00%"' in html and f"/photo/{bolts}/1" in html
+    ok("notes on photos")
+
     assert find("a red circle")[1][0] == gas
     assert find("a blue square")[1][0] == oil
     assert sections(call(f"/search?like={gas}/1")[1])[1][0] == gas
@@ -145,20 +160,23 @@ try:
     assert find("GD-207")[0][0] == gas and find("a red circle")[1][0] == gas
     ok("makes a damaged index again")
 
-    # The tests can't wait until a statement is old enough to be deleted, so cut the
-    # ledger off after the first one
+    # Seal one as if it were recorded 61 days ago, and delete it by its age
+    old = "%s-0123abcd" % (date.today() - timedelta(61)).strftime("%Y%m%d")
+    new = draft()
+    os.rename(os.path.join(DATA, new), os.path.join(DATA, old))
+    seal("The gauge PT-900 was broken.", [picture(square, GREEN)], old)
+    ready()
+    assert find("PT-900")[0] == [old] and old in find("a green square")[1]
+    running = subprocess.run([PROGRAM, "purge", "--days", "60", "--data", DATA], capture_output=True, text=True)
+    assert running.returncode != 0 and "Stop it first" in running.stderr
     server.terminate(); server.wait()
-    ledger = os.path.join(DATA, "ledger.jsonl")
-    first = open(ledger).readline()
-    assert ladder in first
-    with open(ledger, "w") as f:
-        f.write(first)
+    subprocess.run([PROGRAM, "purge", "--days", "60", "--data", DATA], check=True, stdout=subprocess.DEVNULL)
     server, url = start()
     ready()
-    assert find("GD-207")[0][:1] != [gas] and gas not in find("a red circle")[1]
+    assert find("PT-900")[0] == [] and old not in find("a green square")[1]
     assert find("man dropped off some steps")[0][0] == ladder
     for name in ("texts.done", "photos.done"):
-        assert gas not in open(os.path.join(INDEX, name)).read()
+        assert old not in open(os.path.join(INDEX, name)).read()
     ok("forgets a deleted statement")
 finally:
     server.kill()

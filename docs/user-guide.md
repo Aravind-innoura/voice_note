@@ -14,7 +14,7 @@ The people, incidents and photos in the pictures are invented.
 
 ## The short version
 
-1. Take photos, if you need any.
+1. Take photos, if you need any. Draw rectangles on them, and say what they show.
 2. Ask the speaker to agree to be recorded, and tick the box.
 3. Record what happened. Up to 5 minutes.
 4. Listen again and fix every wrong word. Check **no / not** and the numbers first.
@@ -44,7 +44,7 @@ and photos. Lock the screen when you put it down.
 ![The Photos section with two pictures added](images/photos.png)
 
 Photos are optional. The voice note you record next belongs to them, and they are sealed
-together. For a separate voice note about each picture, make one statement for each.
+together. To talk about one photo, or a part of it, see below.
 
 1. Press **Take a photo** to use the camera, or **Choose photos** for pictures already on
    the tablet. JPEG and PNG work, up to 10 photos of 25 MB each.
@@ -57,6 +57,25 @@ together. For a separate voice note about each picture, make one statement for e
 - Leave out people's faces and injuries unless the investigation needs them.
 - The photo file is kept exactly as it was. It can hold the time and the place where it
   was taken.
+
+### Mark a part of a photo and describe it
+
+![A rectangle on a photo, and the note that was spoken about it](images/mark.png)
+
+1. Press **Mark and describe** under the photo.
+2. **Draw a rectangle** with your finger around the part you want to talk about. For the
+   whole picture, press **Mark the whole photo**.
+3. Tick that the speaker agrees to be recorded, if it isn't ticked yet.
+4. Press **Record note**, say what it shows, and press **Stop recording**. A note can be
+   1 minute long.
+5. Listen, and fix every word that is wrong, as in [step 3](#3-correct-the-text).
+6. Draw the next rectangle, or press **Done**.
+
+The rectangles are numbered. Press **Note 1** to hear or change a note, and **Remove this
+rectangle** to delete it. A rectangle without a note is not kept. One statement can have
+20 notes. The photo itself is never changed: the rectangles are stored next to it.
+
+A statement also needs a recording of its own (step 2), even if the notes say everything.
 
 ## 2. Record
 
@@ -122,7 +141,7 @@ copy after 7 days.
 
 ![A sealed statement with its number, and the list of sealed statements](images/sealed.png)
 
-After sealing you see the statement's number, such as `20261229-b7011360`. Write it in
+After sealing you see the statement's number, such as `20261229-36747712`. Write it in
 the incident report. Then press **Open report** or **New statement**.
 
 ## 5. Read a report
@@ -136,7 +155,8 @@ Sealed statements are listed at the bottom of the first page. Tap a name to open
   prove who typed the names.
 - **Corrections to the machine text** shows what people changed: removed words are
   crossed out and added words are underlined.
-- **Tap a photo** to see it in full size.
+- Each photo shows its numbered rectangles, with the notes and their recordings below.
+- **Tap a photo** to see it in full size, without the rectangles.
 - To keep a copy on paper or as a PDF, use the browser's print function.
 
 If it says **Evidence check failed**, don't use the statement and don't try to repair
@@ -151,7 +171,7 @@ Tap **Search statements and photos** on the first page.
 ![Search results for "man slipped off a ladder"](images/search.png)
 
 - **Describe what happened** in your own words, such as "man fell from a ladder". It
-  finds statements that mean the same, and photos that show it.
+  finds statements and photo notes that mean the same, and photos that show it.
 - **Enter a tag**, such as GD-207, to find the statements that mention it.
 
 The first list shows statements, and a second list below it shows photos.
@@ -218,8 +238,8 @@ curl -k https://localhost:8443/healthz
 ```
 
 The last one answers `"ok": true`, and counts how often the speech engine and the
-search failed since the server started. A number that keeps rising usually means too little memory or too
-little CPU time.
+search failed since the server started. A number that keeps rising usually means too
+little memory or too little CPU time.
 
 ### Check the evidence
 
@@ -227,18 +247,24 @@ little CPU time.
 sudo runuser -u voice-note -- voice-note verify --data /var/lib/voice-note/statements
 ```
 
-It answers `OK`, the number of entries and the **head**, a long code that stands for the
-whole ledger. Copy the head and the number to another system every week, for example by
-email to the safety manager. Without that copy, nobody can notice if the newest
-statements are removed.
+It answers `OK`, the number of events and the **root**, a long code that stands for the
+whole log. Copy both to another system every week, for example by email to the safety
+manager. Without that copy, nobody can notice if the newest statements are removed.
 
 If the check fails, copy the whole folder somewhere safe before you do anything else.
+Statements can still be read, but nothing can be sealed until the cause is known.
 
 ### Back up
 
-Copy all of `/var/lib/voice-note/statements` to an encrypted place. It holds voices,
-photos and names, and also the access code. The models and the folder
-`search-1` don't need a backup.
+```sh
+sudo systemctl stop voice-note
+# copy all of /var/lib/voice-note/statements to an encrypted place
+sudo systemctl start voice-note
+```
+
+The folder holds voices, photos and names, the access code, and the key that signs the
+log. Without `vesdb.key` the evidence can't be checked or continued. The models and the
+folder `search-1` don't need a backup. **Always make a backup before an update.**
 
 ### Change settings
 
@@ -269,17 +295,19 @@ The tablets then offer both. It needs about 2.7 GB of memory.
 ### Add search to an older installation
 
 Build and install again: `sudo packaging/install.sh nano search`. Past statements are
-added by themselves. Their recordings play from the start, because the time of each word
-is only kept since this version.
+added by themselves. For very old ones the recording plays from the start, because the
+time of each word was not kept then.
 
 ### Delete old statements
 
 Nothing that was sealed is deleted until you decide so. To do it every day, set
 `VOICE_NOTE_RETENTION_DAYS` in the settings. To do it once, for example for everything
-older than 60 days:
+older than 60 days, stop the server first:
 
 ```sh
+sudo systemctl stop voice-note
 sudo runuser -u voice-note -- voice-note purge --days 60 --data /var/lib/voice-note/statements
+sudo systemctl start voice-note
 ```
 
 **There is no way back.** Agree on the number of days with the people responsible for

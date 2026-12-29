@@ -1,37 +1,54 @@
-//! Statements on disk, and the evidence chain.
+//! Statements on disk, and their evidence.
 //!
-//! Each statement has a folder. `ledger.jsonl` is an append-only chain of hashes: it
-//! never holds the words or the voice, so their content can be deleted after the
-//! retention period while the chain still verifies.
+//! The words are events in Vesdb, in the folder `vesdb`: an append-only log with a
+//! signed Merkle tree. Each statement also has a folder for its large files, the voice
+//! and the photos, and the log holds their SHA-256. Deleting old content erases the
+//! words in the log and the files, while every signature stays valid.
+//!
+//! A power cut can leave only the first events of a statement in the log. So the event
+//! `statement-sealed` comes last, and only that one makes a statement count. See
+//! `proofs/sealing.lean`.
 
 use crate::audio::{UserError, user};
+use crate::ledger;
 use crate::models::{LANGUAGE, hex};
 use crate::text::{Group, Word, icam_draft};
 use crate::worker::Transcript;
-use anyhow::{Context, Result};
-use chrono::{Days, Local, NaiveDate, SecondsFormat, Utc};
+use anyhow::{Context, Result, bail};
+use chrono::{Days, Local, NaiveDate, SecondsFormat};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+use vesdb_core::crypto::HybridKey;
+use vesdb_core::encoding::commitment;
+use vesdb_store::{Candidate, ReadOptions, StoreConfig, StoreError};
 
-const FILES: [&str; 4] = ["audio.wav", "raw.txt", "corrected.txt", "record.json"];
 const DRAFT: &str = "draft.json";
+const OLD_LEDGER: &str = "ledger.jsonl";
 /// Photos of one statement, at most.
 pub const MAX_PHOTOS: usize = 10;
+/// Spoken notes on the photos of one statement, at most.
+pub const MAX_NOTES: usize = 20;
 /// Recordings that were never sealed are deleted after this many days.
 const DRAFT_DAYS: u64 = 7;
 
-pub struct Store {
-    root: PathBuf,
-    /// Taken by everything that changes the store. The file lock does the same
-    /// between this server and the command line.
-    lock: Mutex<()>,
-}
+// The types of the events, in the order of a statement. Vesdb accepts 64 KB in one.
+const TRANSCRIBED: &str = "ai.innoura.voice-note.text-transcribed";
+const CORRECTED: &str = "ai.innoura.voice-note.text-corrected";
+const TIMED: &str = "ai.innoura.voice-note.words-timed";
+const MARKED: &str = "ai.innoura.voice-note.photo-marked";
+const SEALED: &str = "ai.innoura.voice-note.statement-sealed";
+/// About statements from before Vesdb.
+const PURGED: &str = "ai.innoura.voice-note.statement-purged";
+const IMPORTED: &str = "ai.innoura.voice-note.ledger-imported";
+const PIECE: usize = 30_000;
+const WORDS: usize = 300;
 
 /// What is known before the statement is sealed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,8 +57,11 @@ pub struct Draft {
     pub model: String,
     pub words: Vec<Word>,
     pub notices: Vec<String>,
+    #[serde(default)]
+    pub raw: String,
 }
 
+/// The data of the event `statement-sealed`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
     pub id: String,
@@ -54,26 +74,100 @@ pub struct Record {
     pub recording_consent: bool,
     pub notices: Vec<String>,
     pub icam_draft: Vec<Group>,
-    /// The machine's words with their times, to find a passage in the recording.
+    /// SHA-256 of each file in the statement's folder.
     #[serde(default)]
-    pub words: Vec<Word>,
+    pub files: BTreeMap<String, String>,
+    /// How many events before this one belong to the statement.
+    #[serde(default)]
+    pub parts: u64,
+    /// The hash in the ledger that was used before Vesdb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_ledger_hash: Option<String>,
+}
+
+/// A rectangle on a photo, as parts of its width and height, seen upright.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Area {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Area {
+    pub fn is_valid(&self) -> bool {
+        let inside = |start: f64, size: f64| start >= 0.0 && size > 0.0 && start + size <= 1.0001;
+        inside(self.x, self.width) && inside(self.y, self.height)
+    }
+}
+
+/// What someone said about a part of a photo. Its voice is in the file `note-1.wav`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Note {
+    pub photo: usize,
+    #[serde(flatten)]
+    pub area: Area,
+    pub raw: String,
+    pub corrected: String,
+    pub seconds: f64,
+    pub model: String,
+}
+
+/// A note on its way to be sealed. `draft` is the number of its recording.
+#[derive(Debug, Deserialize)]
+pub struct NewNote {
+    pub draft: String,
+    pub photo: usize,
+    #[serde(flatten)]
+    pub area: Area,
+    pub text: String,
+}
+
+/// What a person confirms when sealing.
+pub struct Sealing<'a> {
+    pub corrected: &'a str,
+    pub speaker: &'a str,
+    pub reviewer: &'a str,
+    /// The photos 1 to this number.
+    pub photos: usize,
+    pub notes: &'a [NewNote],
 }
 
 pub struct Statement {
     pub record: Record,
     pub raw: String,
     pub corrected: String,
+    /// The machine's words with their times, to find a passage in the recording.
+    pub words: Vec<Word>,
+    pub notes: Vec<Note>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+impl Statement {
+    /// The text and then the notes, each with the place where it starts if all of them
+    /// were one text. Search counts like this.
+    pub fn texts(&self) -> Vec<(usize, &str)> {
+        let mut at = 0;
+        std::iter::once(self.corrected.as_str())
+            .chain(self.notes.iter().map(|n| n.corrected.as_str()))
+            .map(|text| {
+                let start = at;
+                at += text.len() + 1;
+                (start, text)
+            })
+            .collect()
+    }
+}
+
+/// A sealed statement whose content is still here.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
-    pub seq: u64,
-    pub event: String,
     pub id: String,
     pub time: String,
-    #[serde(default)]
     pub files: BTreeMap<String, String>,
+    /// Hash of its last event in the log.
     pub hash: String,
+    event: u64,
+    parts: u64,
 }
 
 impl Entry {
@@ -89,15 +183,7 @@ impl Entry {
     }
 }
 
-fn sha(data: &[u8]) -> String {
-    hex(&Sha256::digest(data))
-}
-
-fn genesis() -> String {
-    "0".repeat(64)
-}
-
-fn is_id(id: &str) -> bool {
+pub fn is_id(id: &str) -> bool {
     let b = id.as_bytes();
     b.len() == 17
         && b[8] == b'-'
@@ -129,79 +215,272 @@ fn write_safely(path: &Path, data: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
-fn sync_folder(path: &Path) {
-    #[cfg(unix)]
-    if let Ok(f) = File::open(path) {
-        let _ = f.sync_all();
-    }
-    #[cfg(not(unix))]
-    let _ = path;
+fn sync(path: &Path) -> std::io::Result<()> {
+    File::open(path)?.sync_all()
 }
 
-struct Locked<'a> {
-    _here: std::sync::MutexGuard<'a, ()>,
-    _file: File,
+/// Make the data folder, readable by this user only.
+pub fn make_folder(root: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(root).with_context(|| format!("can't create {}", root.display()))?;
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("{} belongs to someone else", root.display()))
+}
+
+fn now() -> u64 {
+    let t = SystemTime::now().duration_since(UNIX_EPOCH);
+    t.map_or(0, |t| u64::try_from(t.as_nanos()).unwrap_or(u64::MAX))
+}
+
+fn subject(id: &str) -> String {
+    format!("/statements/{id}")
+}
+
+/// Cut a long text where characters end.
+fn pieces(mut text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    loop {
+        let (piece, rest) = text.split_at(text.floor_char_boundary(PIECE));
+        out.push(piece);
+        text = rest;
+        if text.is_empty() {
+            return out;
+        }
+    }
+}
+
+/// The log, and what is read from it often.
+struct Log {
+    /// None if it can't be opened.
+    db: Option<vesdb_store::Store>,
+    /// Why nothing can be sealed, if so.
+    problem: Option<String>,
+    /// Oldest first.
+    sealed: Vec<Entry>,
+    /// Statements whose content was deleted.
+    gone: HashSet<String>,
+}
+
+pub struct Store {
+    root: PathBuf,
+    log: Mutex<Log>,
+    /// Set if this is a copy, because a server has the log open.
+    _copy: Option<Copy>,
+}
+
+/// A copy of the log for reading. It holds words, so it goes when it is dropped.
+struct Copy(PathBuf);
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Copy {
+    /// The log can grow meanwhile. An event is only complete with its content and its
+    /// receipt, so they are copied after it, and Vesdb leaves out what is too new.
+    fn new(root: &Path) -> Result<Self> {
+        let copy = Self(root.join(format!("copy-{}", random_hex(4))));
+        fs::create_dir(&copy.0)?;
+        for name in [
+            "events.log",
+            "payloads.log",
+            "receipts.log",
+            "checkpoints.log",
+        ] {
+            fs::copy(root.join("vesdb").join(name), copy.0.join(name))
+                .with_context(|| format!("can't copy {name}"))?;
+        }
+        Ok(copy)
+    }
+}
+
+/// The key that signs the log. It is made with the log, and never again.
+fn key(root: &Path) -> Result<HybridKey> {
+    let path = root.join("vesdb.key");
+    let public = root.join("vesdb.key.pub");
+    let new = fs::metadata(root.join("vesdb/events.log")).map_or(true, |m| m.len() == 0);
+    if new && HybridKey::load(&path).is_err() {
+        for old in [&path, &public] {
+            if old.exists() {
+                fs::remove_file(old)?; // a power cut while it was made
+            }
+        }
+        HybridKey::generate_files(&format!("voice-note-{}", random_hex(4)), &path)?;
+        for file in [&path, &public, &root.to_path_buf()] {
+            sync(file)?;
+        }
+    }
+    HybridKey::load(&path).with_context(|| format!("can't read {}", path.display()))
+}
+
+fn open_db(root: &Path, folder: &Path) -> Result<Result<vesdb_store::Store, StoreError>> {
+    let key = key(root)?;
+    let name = key.name().to_string();
+    Ok(vesdb_store::Store::open(StoreConfig {
+        dir: folder.into(),
+        origin: format!("{name}/log"),
+        system_source: format!("urn:voice-note:{name}"),
+        // No event gets a hash that someone could use to guess deleted words
+        pii_types: [
+            TRANSCRIBED,
+            CORRECTED,
+            TIMED,
+            MARKED,
+            SEALED,
+            PURGED,
+            IMPORTED,
+        ]
+        .map(String::from)
+        .into(),
+        key,
+    }))
+}
+
+impl Log {
+    /// Open the log and check all of it. Only a log that someone else has open is an
+    /// error: with a damaged one the server still runs, and says so.
+    fn open(root: &Path, folder: &Path) -> Result<Self> {
+        let mut log = Self {
+            db: None,
+            problem: None,
+            sealed: Vec::new(),
+            gone: HashSet::new(),
+        };
+        let opened = open_db(root, folder);
+        match opened {
+            Ok(Err(StoreError::Locked)) => return Err(StoreError::Locked.into()),
+            Ok(Ok(db)) => {
+                log.problem = check_log(&db).into_iter().next();
+                log.db = Some(db);
+                if let Err(e) = log.read_all() {
+                    log.problem = Some(format!("The log can't be read: {e:#}."));
+                }
+            }
+            Ok(Err(e)) => log.problem = Some(format!("The log can't be opened: {e}.")),
+            Err(e) => log.problem = Some(format!("The log can't be opened: {e:#}.")),
+        }
+        Ok(log)
+    }
+
+    fn read_all(&mut self) -> Result<()> {
+        let db = self.db.as_ref().context("no log")?;
+        for n in 0..db.len() {
+            let meta = db.meta(n).context("an event is missing")?;
+            let Some(id) = meta.subject.strip_prefix("/statements/") else {
+                continue;
+            };
+            if meta.ty == PURGED {
+                self.gone.insert(id.into());
+            } else if meta.ty == SEALED {
+                let event = db.event(n)?;
+                match event.payload {
+                    None => {
+                        self.gone.insert(id.into());
+                    }
+                    Some((_, data)) => {
+                        let record: Record = serde_json::from_str(&data)?;
+                        self.sealed.push(entry(record, n, hex(&event.meta.leaf())));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn writable(&mut self) -> Result<&mut vesdb_store::Store> {
+        if let Some(problem) = &self.problem {
+            user(format!(
+                "{problem} Nothing can be sealed until this is looked into."
+            ))?;
+        }
+        self.db.as_mut().context("no log")
+    }
+
+    fn knows(&self, id: &str) -> bool {
+        self.gone.contains(id) || self.sealed.iter().any(|e| e.id == id)
+    }
+}
+
+fn entry(record: Record, event: u64, hash: String) -> Entry {
+    Entry {
+        id: record.id,
+        time: record.sealed_at,
+        files: record.files,
+        hash,
+        event,
+        parts: record.parts,
+    }
+}
+
+fn check_log(db: &vesdb_store::Store) -> Vec<String> {
+    match db.verify() {
+        Ok(findings) => findings
+            .into_iter()
+            .map(|f| format!("The log was changed: {}.", f.description))
+            .collect(),
+        Err(e) => vec![format!("The log can't be read: {e}.")],
+    }
+}
+
+fn event(db: &vesdb_store::Store, id: &str, ty: &str, data: &impl Serialize) -> Result<Candidate> {
+    Ok(Candidate {
+        source: db.system_source().into(),
+        subject: subject(id),
+        ty: ty.into(),
+        data: serde_json::to_string(data)?,
+        traceparent: None,
+        tracestate: None,
+    })
 }
 
 impl Store {
+    /// For the server, and for commands that change something.
     pub fn open(root: &Path) -> Result<Self> {
-        fs::create_dir_all(root).with_context(|| format!("can't create {}", root.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(root, fs::Permissions::from_mode(0o700))
-                .with_context(|| format!("{} belongs to someone else", root.display()))?;
+        make_folder(root)?;
+        // Copies that a killed command left behind
+        for item in fs::read_dir(root)? {
+            let item = item?;
+            if item.file_name().to_string_lossy().starts_with("copy-") {
+                fs::remove_dir_all(item.path())?;
+            }
         }
         let store = Self {
             root: root.into(),
-            lock: Mutex::new(()),
+            log: Mutex::new(Log::open(root, &root.join("vesdb"))?),
+            _copy: None,
         };
-        store.repair()?;
+        let mut log = store.log();
+        if log.problem.is_none() {
+            store.import_ledger(&mut log)?;
+            if log.problem.is_none() {
+                store.erase_unfinished(&mut log)?;
+            }
+        }
+        drop(log);
         Ok(store)
     }
 
-    fn lock(&self) -> Result<Locked<'_>> {
-        let here = self
-            .lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.root.join("lock"))?;
-        file.lock()?;
-        Ok(Locked {
-            _here: here,
-            _file: file,
+    /// Only to read. Works while a server runs.
+    pub fn read(root: &Path) -> Result<Self> {
+        match Self::open(root) {
+            Err(e) if matches!(e.downcast_ref(), Some(StoreError::Locked)) => Self::copy(root),
+            other => other,
+        }
+    }
+
+    fn copy(root: &Path) -> Result<Self> {
+        let copy = Copy::new(root)?;
+        Ok(Self {
+            root: root.into(),
+            log: Mutex::new(Log::open(root, &copy.0)?),
+            _copy: Some(copy),
         })
     }
 
-    fn ledger(&self) -> PathBuf {
-        self.root.join("ledger.jsonl")
-    }
-
-    /// A power cut can leave the last ledger line half written. Its statement was
-    /// never reported as sealed, so the piece is moved aside. A complete line is never
-    /// touched, whatever it says.
-    fn repair(&self) -> Result<()> {
-        let _lock = self.lock()?;
-        let Ok(data) = fs::read(self.ledger()) else {
-            return Ok(());
-        };
-        let whole = data.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-        if whole < data.len() {
-            let aside = self.root.join(format!("ledger.torn-{}", random_hex(4)));
-            write_safely(&aside, &data[whole..])?;
-            let f = File::options().write(true).open(self.ledger())?;
-            f.set_len(whole as u64)?;
-            f.sync_all()?;
-            eprintln!(
-                "The last ledger line was incomplete and is now in {}",
-                aside.display()
-            );
-        }
-        Ok(())
+    fn log(&self) -> MutexGuard<'_, Log> {
+        self.log.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn folder(&self, id: &str) -> Result<PathBuf> {
@@ -211,61 +490,138 @@ impl Store {
         Ok(self.root.join(id))
     }
 
-    /// The ledger, and the problem that stops it from being trusted, if any.
-    fn chain(&self) -> (Vec<Entry>, Option<String>) {
-        let data = match fs::read_to_string(self.ledger()) {
-            Ok(data) => data,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), None),
-            Err(_) => return (Vec::new(), Some("The ledger file can't be read.".into())),
-        };
-        let mut entries: Vec<Entry> = Vec::new();
-        for (n, line) in data.lines().enumerate() {
-            let prev = entries.last().map_or_else(genesis, |e| e.hash.clone());
-            match check_line(line, n as u64, &prev) {
-                Some(entry) => entries.push(entry),
-                None => {
-                    let what =
-                        format!("Ledger entry {n} was changed, or one before it was removed.");
-                    return (entries, Some(what));
+    /// Write the events of one statement: `parts`, and then the record that seals it.
+    fn write(
+        &self,
+        log: &mut Log,
+        mut record: Record,
+        parts: Vec<(&str, Value)>,
+    ) -> Result<String> {
+        record.parts = parts.len() as u64;
+        let db = log.writable()?;
+        let mut events = Vec::new();
+        for (ty, data) in &parts {
+            events.push(event(db, &record.id, ty, data)?);
+        }
+        events.push(event(db, &record.id, SEALED, &record)?);
+        match db.write(now(), events, &[]) {
+            Ok((written, _)) => {
+                let last = written.last().context("nothing was written")?;
+                let hash = hex(&last.leaf());
+                log.sealed.push(entry(record, last.id, hash.clone()));
+                Ok(hash)
+            }
+            Err(e @ (StoreError::Failed(_) | StoreError::Io(_))) => {
+                // Such as a full disk. Vesdb then refuses to go on until it is opened
+                // again, which also shows whether the events were kept after all
+                log.db = None;
+                *log = Log::open(&self.root, &self.root.join("vesdb"))?;
+                match log.sealed.iter().find(|e| e.id == record.id) {
+                    Some(kept) => Ok(kept.hash.clone()),
+                    None => Err(e.into()),
                 }
             }
+            Err(e) => Err(e.into()),
         }
-        (entries, None)
     }
 
-    fn append(&self, mut body: Map<String, Value>) -> Result<String> {
-        let (entries, problem) = self.chain();
-        if let Some(problem) = problem {
-            // Never build on a chain that is already broken
-            user(format!(
-                "{problem} Nothing can be sealed until this is looked into."
-            ))?;
+    /// Move statements from before Vesdb into it, once. Their files stay as they are,
+    /// with the hashes from the old ledger, so an old change still shows.
+    fn import_ledger(&self, log: &mut Log) -> Result<()> {
+        let Ok(old) = fs::read_to_string(self.root.join(OLD_LEDGER)) else {
+            return Ok(());
+        };
+        let db = log.writable()?;
+        if (0..db.len()).any(|n| db.meta(n).is_some_and(|m| m.ty == IMPORTED)) {
+            return Ok(());
         }
-        body.insert("seq".into(), json!(entries.len()));
-        body.insert(
-            "prev".into(),
-            json!(entries.last().map_or_else(genesis, |e| e.hash.clone())),
-        );
-        body.insert(
-            "time".into(),
-            json!(Utc::now().to_rfc3339_opts(SecondsFormat::Secs, false)),
-        );
-        // serde_json writes the keys in order, without spaces: one form for one entry
-        let hash = sha(Value::Object(body.clone()).to_string().as_bytes());
-        body.insert("hash".into(), json!(hash));
-        let mut line = Value::Object(body).to_string();
-        line.push('\n');
-        let mut f = File::options()
-            .create(true)
-            .append(true)
-            .open(self.ledger())?;
-        let before = f.metadata()?.len();
-        if let Err(e) = f.write_all(line.as_bytes()).and_then(|()| f.sync_all()) {
-            let _ = f.set_len(before); // a full disk must not leave half a line
-            return Err(e.into());
+        let lines = match ledger::read(&old) {
+            Ok(lines) => lines,
+            Err(problem) => {
+                log.problem = Some(problem);
+                return Ok(());
+            }
+        };
+        let purged: HashSet<&str> = lines
+            .iter()
+            .filter(|l| l.event == "purged")
+            .map(|l| l.id.as_str())
+            .collect();
+        for line in lines.iter().filter(|l| l.event == "sealed") {
+            if log.knows(&line.id) {
+                continue; // moved before a power cut
+            }
+            if purged.contains(line.id.as_str()) {
+                let db = log.writable()?;
+                let e = event(db, &line.id, PURGED, &json!({ "sealed": line.time }))?;
+                db.write(now(), vec![e], &[])?;
+                log.gone.insert(line.id.clone());
+                continue;
+            }
+            let text =
+                |name| fs::read_to_string(self.root.join(&line.id).join(name)).unwrap_or_default();
+            let json = text("record.json");
+            let words: Value = serde_json::from_str(&json).unwrap_or_default();
+            let words: Vec<Word> =
+                serde_json::from_value(words["words"].clone()).unwrap_or_default();
+            // If it can't be read, the check of its files says so
+            let mut record: Record = serde_json::from_str(&json).unwrap_or_else(|_| Record {
+                id: String::new(),
+                speaker: "Content damaged".into(),
+                reviewer: String::new(),
+                sealed_at: line.time.clone(),
+                seconds: 0.0,
+                model: String::new(),
+                language: LANGUAGE.into(),
+                recording_consent: true,
+                notices: Vec::new(),
+                icam_draft: Vec::new(),
+                files: BTreeMap::new(),
+                parts: 0,
+                old_ledger_hash: None,
+            });
+            record.id.clone_from(&line.id);
+            record.files.clone_from(&line.files);
+            record.old_ledger_hash = Some(line.hash.clone());
+            let parts = parts(&text("raw.txt"), &text("corrected.txt"), &words, &[]);
+            self.write(log, record, parts)?;
         }
-        sync_folder(&self.root);
-        Ok(hash)
+        let db = log.writable()?;
+        let mut done = event(
+            db,
+            "x",
+            IMPORTED,
+            &json!({ "entries": lines.len(), "head": lines.last().map(|l| &l.hash) }),
+        )?;
+        done.subject = "/ledger".into();
+        db.write(now(), vec![done], &[])?;
+        println!("Moved {} old ledger entries to Vesdb", lines.len());
+        Ok(())
+    }
+
+    /// Erase words that a power cut left in the log without their last event. They
+    /// belong to a statement that was never reported as sealed.
+    fn erase_unfinished(&self, log: &mut Log) -> Result<()> {
+        let mut whole: HashSet<u64> = HashSet::new();
+        for e in &log.sealed {
+            whole.extend(e.event - e.parts..=e.event);
+        }
+        let db = log.writable()?;
+        let mut left = Vec::new();
+        for n in 0..db.len() {
+            let meta = db.meta(n).context("an event is missing")?;
+            if meta.subject.starts_with("/statements/")
+                && meta.ty != PURGED
+                && !whole.contains(&n)
+                && db.event(n)?.payload.is_some()
+            {
+                left.push(n);
+            }
+        }
+        if !left.is_empty() {
+            db.redact(now(), &left, "not finished")?;
+        }
+        Ok(())
     }
 
     /// Keep a recording while it is transcribed and corrected.
@@ -288,28 +644,32 @@ impl Store {
     }
 
     pub fn transcribed(&self, id: &str, t: &Transcript, seconds: f64, model: &str) -> Result<()> {
-        let folder = self.folder(id)?;
         let draft = Draft {
             seconds: (seconds * 10.0).round() / 10.0,
             model: model.into(),
             words: t.words.clone(),
             notices: t.notices.clone(),
+            raw: t.text.clone(),
         };
-        write_safely(&folder.join("raw.txt"), t.text.as_bytes())?;
-        write_safely(&folder.join(DRAFT), &serde_json::to_vec(&draft)?)?;
+        write_safely(&self.folder(id)?.join(DRAFT), &serde_json::to_vec(&draft)?)?;
         Ok(())
     }
 
     pub fn draft(&self, id: &str) -> Result<Draft> {
-        let data = fs::read(self.folder(id)?.join(DRAFT))
+        let folder = self.folder(id)?;
+        let data = fs::read(folder.join(DRAFT))
             .map_err(|_| UserError("This statement is not waiting to be sealed.".into()))?;
-        Ok(serde_json::from_slice(&data)?)
+        let mut draft: Draft = serde_json::from_slice(&data)?;
+        if let Ok(raw) = fs::read_to_string(folder.join("raw.txt")) {
+            draft.raw = raw; // recorded before an update to this version
+        }
+        Ok(draft)
     }
 
-    /// The folder and draft of a statement that can still change. Call it under the lock.
-    fn unsealed(&self, id: &str) -> Result<(PathBuf, Draft)> {
+    /// The folder and draft of a statement that can still change.
+    fn unsealed(&self, log: &Log, id: &str) -> Result<(PathBuf, Draft)> {
         let folder = self.folder(id)?;
-        if self.chain().0.iter().any(|e| e.id == id) {
+        if log.knows(id) {
             user("This statement is already sealed.")?;
         }
         Ok((folder, self.draft(id)?))
@@ -328,8 +688,8 @@ impl Store {
         } else {
             return user("A photo must be a JPEG or PNG file.")?;
         };
-        let _lock = self.lock()?;
-        let (folder, _) = self.unsealed(id)?;
+        let log = self.log();
+        let (folder, _) = self.unsealed(&log, id)?;
         for (name, number) in photo_files(&folder)? {
             if number == n {
                 fs::remove_file(folder.join(name))?;
@@ -339,87 +699,128 @@ impl Store {
         Ok(())
     }
 
-    /// Seal the statement with its photos 1 to `photos`.
-    pub fn seal(
-        &self,
-        id: &str,
-        corrected: &str,
-        speaker: &str,
-        reviewer: &str,
-        photos: usize,
-    ) -> Result<String> {
-        let _lock = self.lock()?;
-        let (folder, draft) = self.unsealed(id)?;
-        let mut names: Vec<String> = FILES.map(String::from).into();
+    /// Seal the statement. Returns the hash of its last event. If this fails, it can be
+    /// tried again.
+    pub fn seal(&self, id: &str, s: &Sealing) -> Result<String> {
+        let mut log = self.log();
+        log.writable()?;
+        let (folder, draft) = self.unsealed(&log, id)?;
+        let mut names = vec!["audio.wav".to_string()];
         for (name, number) in photo_files(&folder)? {
-            if number <= photos {
+            if number <= s.photos {
                 names.push(name);
             } else {
                 fs::remove_file(folder.join(name))?; // taken off the statement again
             }
         }
-        if names.len() != FILES.len() + photos {
+        if names.len() != 1 + s.photos {
             user("A photo is missing. Try again.")?;
         }
+        if s.notes.len() > MAX_NOTES {
+            user(format!("A statement can have {MAX_NOTES} photo notes."))?;
+        }
+        let mut notes = Vec::new();
+        let mut used = HashSet::from([id]);
+        for (i, n) in s.notes.iter().enumerate() {
+            if !(1..=s.photos).contains(&n.photo) || !n.area.is_valid() {
+                user("A photo note does not belong to a photo.")?;
+            }
+            if !used.insert(&n.draft) {
+                user("Two photo notes have the same recording.")?;
+            }
+            let (from, spoken) = self.unsealed(&log, &n.draft)?;
+            let name = format!("note-{}.wav", i + 1);
+            write_safely(&folder.join(&name), &fs::read(from.join("audio.wav"))?)?;
+            names.push(name);
+            notes.push(Note {
+                photo: n.photo,
+                area: n.area,
+                raw: spoken.raw,
+                corrected: n.text.trim().into(),
+                seconds: spoken.seconds,
+                model: spoken.model,
+            });
+        }
+        let mut files = BTreeMap::new();
+        for name in names {
+            let hash = file_hash(&folder.join(&name))?;
+            files.insert(name, hash);
+        }
+        // The files must be there before the log says so
+        sync(&folder)?;
+        sync(&self.root)?;
         let record = Record {
             id: id.into(),
-            speaker: speaker.into(),
-            reviewer: reviewer.into(),
+            speaker: s.speaker.into(),
+            reviewer: s.reviewer.into(),
             sealed_at: Local::now().to_rfc3339_opts(SecondsFormat::Secs, false),
             seconds: draft.seconds,
             model: draft.model,
             language: LANGUAGE.into(),
             recording_consent: true,
             notices: draft.notices,
-            icam_draft: icam_draft(corrected),
-            words: draft.words,
+            icam_draft: icam_draft(s.corrected),
+            files,
+            parts: 0,
+            old_ledger_hash: None,
         };
-        write_safely(&folder.join("corrected.txt"), corrected.as_bytes())?;
-        write_safely(
-            &folder.join("record.json"),
-            &serde_json::to_vec_pretty(&record)?,
-        )?;
-        sync_folder(&folder);
-        let mut files = Map::new();
-        for name in names {
-            let hash = file_hash(&folder.join(&name))?;
-            files.insert(name, json!(hash));
-        }
-        let mut body = Map::new();
-        body.insert("event".into(), json!("sealed"));
-        body.insert("id".into(), json!(id));
-        body.insert("files".into(), Value::Object(files));
-        let hash = self.append(body)?;
+        let parts = parts(&draft.raw, s.corrected, &draft.words, &notes);
+        let hash = self.write(&mut log, record, parts)?;
         let _ = fs::remove_file(folder.join(DRAFT));
+        let _ = fs::remove_file(folder.join("raw.txt"));
+        for n in s.notes {
+            self.discard(&n.draft);
+        }
         Ok(hash)
     }
 
-    fn check_files(&self, entry: &Entry) -> Vec<String> {
+    /// Check the words of a statement in the log, and its files.
+    fn check(&self, entry: &Entry) -> Vec<String> {
         let mut problems = Vec::new();
-        for (name, hash) in &entry.files {
-            let path = self.root.join(&entry.id).join(name);
-            match file_hash(&path) {
-                Ok(h) if h == *hash => {}
-                Ok(_) => {
-                    problems.push(format!("{}: {name} was changed after sealing.", entry.id));
+        {
+            let log = self.log();
+            for n in entry.event - entry.parts..=entry.event {
+                let same = log
+                    .db
+                    .as_ref()
+                    .and_then(|db| db.event(n).ok())
+                    .and_then(|e| Some((e.payload?, e.meta.commit)))
+                    .is_some_and(|((salt, data), commit)| {
+                        commitment(&salt, data.as_bytes()) == commit
+                    });
+                if !same {
+                    problems.push(format!("{}: its text was changed after sealing.", entry.id));
+                    break;
                 }
+            }
+        }
+        for (name, hash) in &entry.files {
+            match file_hash(&self.root.join(&entry.id).join(name)) {
+                Ok(h) if h == *hash => {}
+                Ok(_) => problems.push(format!("{}: {name} was changed after sealing.", entry.id)),
                 Err(_) => problems.push(format!("{}: {name} is missing.", entry.id)),
             }
         }
         problems
     }
 
-    /// Check the chain only. Fast, whatever the number of statements.
-    pub fn verify_chain(&self) -> Vec<String> {
-        self.chain().1.into_iter().collect()
+    /// Why nothing can be sealed, if so. Fast.
+    pub fn problem(&self) -> Option<String> {
+        self.log().problem.clone()
     }
 
-    /// Check the chain and every file. Reads everything.
+    /// Check every signature, every word and every file. Reads everything again from
+    /// the disk, without holding up the sealing.
     pub fn verify(&self) -> Vec<String> {
-        // Not under the lock: it can take minutes, and sealing must go on
-        let mut problems = self.verify_chain();
+        let mut problems: Vec<String> = self.problem().into_iter().collect();
+        if self._copy.is_none() && problems.is_empty() {
+            problems.extend(
+                self.verify_disk()
+                    .unwrap_or_else(|e| vec![format!("The log can't be checked: {e:#}.")]),
+            );
+        }
         for entry in self.sealed() {
-            let found = self.check_files(&entry);
+            let found = self.check(&entry);
             // It may have been deleted by retention in the meantime
             if !found.is_empty() && self.sealed().contains(&entry) {
                 problems.extend(found);
@@ -428,53 +829,92 @@ impl Store {
         problems
     }
 
+    /// The log on disk must be sound, and continue the one in memory.
+    fn verify_disk(&self) -> Result<Vec<String>> {
+        let (size, root) = self.head();
+        let copy = Copy::new(&self.root)?;
+        let db = match open_db(&self.root, &copy.0)? {
+            Ok(db) => db,
+            Err(e) => return Ok(vec![format!("The log can't be opened: {e}.")]),
+        };
+        let mut problems = check_log(&db);
+        if db.len() < size || hex(&db.tree().root_at(size)) != root {
+            problems.push("The log on disk is not the one that this server wrote.".into());
+        }
+        Ok(problems)
+    }
+
     pub fn verify_one(&self, id: &str) -> Vec<String> {
-        let mut problems = self.verify_chain();
+        let mut problems: Vec<String> = self.problem().into_iter().collect();
         for entry in self.sealed().iter().filter(|e| e.id == id) {
-            problems.extend(self.check_files(entry));
+            problems.extend(self.check(entry));
         }
         problems
     }
 
-    pub fn head(&self) -> (usize, String) {
-        let entries = self.chain().0;
-        (
-            entries.len(),
-            entries.last().map_or_else(genesis, |e| e.hash.clone()),
-        )
+    /// The number of events, and the root of the Merkle tree over all of them.
+    pub fn head(&self) -> (u64, String) {
+        let log = self.log();
+        log.db.as_ref().map_or((0, String::new()), |db| {
+            (db.len(), hex(&db.tree().root_at(db.len())))
+        })
     }
 
     /// Sealed statements whose content is still here, newest first.
     pub fn sealed(&self) -> Vec<Entry> {
-        let entries = self.chain().0;
-        let purged: std::collections::HashSet<String> = entries
-            .iter()
-            .filter(|e| e.event == "purged")
-            .map(|e| e.id.clone())
-            .collect();
-        entries
-            .into_iter()
-            .rev()
-            .filter(|e| e.event == "sealed" && !purged.contains(&e.id))
-            .collect()
+        self.log().sealed.iter().rev().cloned().collect()
     }
 
     pub fn load(&self, id: &str) -> Result<Statement> {
-        let folder = self.folder(id)?;
-        let read = |name: &str| {
-            fs::read_to_string(folder.join(name))
-                .map_err(|_| UserError("This statement can't be read.".into()))
+        let log = self.log();
+        let read = || -> Result<Statement> {
+            let entry = log.sealed.iter().find(|e| e.id == id).context("unknown")?;
+            let db = log.db.as_ref().context("no log")?;
+            let get = |n| -> Result<(String, String)> {
+                let e = db.event(n)?;
+                Ok((e.meta.ty, e.payload.context("deleted")?.1))
+            };
+            let mut s = Statement {
+                record: serde_json::from_str(&get(entry.event)?.1)?,
+                raw: String::new(),
+                corrected: String::new(),
+                words: Vec::new(),
+                notes: Vec::new(),
+            };
+            for n in entry.event - entry.parts..entry.event {
+                let (ty, data) = get(n)?;
+                if ty == MARKED {
+                    s.notes.push(serde_json::from_str(&data)?);
+                    continue;
+                }
+                let mut data: Value = serde_json::from_str(&data)?;
+                let text = data["text"].as_str().unwrap_or_default();
+                match ty.as_str() {
+                    TRANSCRIBED => s.raw += text,
+                    CORRECTED => s.corrected += text,
+                    TIMED => {
+                        let words: Vec<Word> = serde_json::from_value(data["words"].take())?;
+                        s.words.extend(words);
+                    }
+                    _ => bail!("unknown event {ty}"),
+                }
+            }
+            Ok(s)
         };
-        Ok(Statement {
-            record: serde_json::from_str(&read("record.json")?)
-                .map_err(|_| UserError("This statement can't be read.".into()))?,
-            raw: read("raw.txt")?,
-            corrected: read("corrected.txt")?,
-        })
+        read().map_err(|_| UserError("This statement can't be read.".into()).into())
     }
 
     pub fn audio(&self, id: &str) -> Result<PathBuf> {
         Ok(self.folder(id)?.join("audio.wav"))
+    }
+
+    /// The voice of note `n` of a sealed statement.
+    pub fn note(&self, entry: &Entry, n: usize) -> Option<PathBuf> {
+        let name = format!("note-{n}.wav");
+        entry
+            .files
+            .contains_key(&name)
+            .then(|| self.root.join(&entry.id).join(name))
     }
 
     /// Photo `n` of a sealed statement, and its media type.
@@ -494,40 +934,35 @@ impl Store {
     /// Delete the content of statements older than `days`, if given, and of recordings
     /// that were never sealed. Returns how many statements were deleted.
     pub fn purge(&self, days: Option<u64>) -> Result<usize> {
-        let _lock = self.lock()?;
-        let (entries, problem) = self.chain();
-        if let Some(problem) = problem {
+        let mut log = self.log();
+        if let Some(problem) = &log.problem {
             user(format!("{problem} Nothing was deleted."))?;
         }
-        let known = |id: &str| entries.iter().any(|e| e.id == id);
-        let sealed: Vec<String> = self.sealed().into_iter().map(|e| e.id).collect();
         let today = Local::now().date_naive();
+        let older = |id: &str, days: u64| {
+            let date = NaiveDate::parse_from_str(&id[..8], "%Y%m%d").ok();
+            let limit = today.checked_sub_days(Days::new(days));
+            date.zip(limit).is_some_and(|(date, limit)| date < limit)
+        };
         let mut deleted = 0;
+        if let Some(days) = days {
+            let old: Vec<String> = log.sealed.iter().map(|e| e.id.clone()).collect();
+            for id in old.iter().filter(|id| older(id, days)) {
+                let db = log.writable()?;
+                // In the order of the log, so the event that seals is erased last. If
+                // the power fails before, the statement is still due for deletion
+                let events = db.read_ids(&subject(id), &ReadOptions::default())?;
+                db.redact(now(), &events, &format!("older than {days} days"))?;
+                log.sealed.retain(|e| e.id != *id);
+                log.gone.insert(id.clone());
+                deleted += 1;
+            }
+        }
         for item in fs::read_dir(&self.root)? {
             let id = item?.file_name().to_string_lossy().into_owned();
-            let Some(date) = is_id(&id)
-                .then(|| NaiveDate::parse_from_str(&id[..8], "%Y%m%d").ok())
-                .flatten()
-            else {
-                continue;
-            };
-            let older = |days: u64| {
-                today
-                    .checked_sub_days(Days::new(days))
-                    .is_some_and(|d| date < d)
-            };
-            if sealed.contains(&id) {
-                if let Some(days) = days.filter(|&d| older(d)) {
-                    let mut body = Map::new();
-                    body.insert("event".into(), json!("purged"));
-                    body.insert("id".into(), json!(id));
-                    body.insert("retention_days".into(), json!(days));
-                    self.append(body)?;
-                    fs::remove_dir_all(self.root.join(&id))?;
-                    deleted += 1;
-                }
-            } else if known(&id) || older(DRAFT_DAYS) {
-                // Purged before but not fully deleted, or never sealed
+            // Erased from the log, or never sealed
+            if is_id(&id) && (log.gone.contains(&id) || (!log.knows(&id) && older(&id, DRAFT_DAYS)))
+            {
                 fs::remove_dir_all(self.root.join(&id))?;
             }
         }
@@ -535,26 +970,17 @@ impl Store {
     }
 }
 
-/// Parse a ledger line if it is exactly what this program wrote after `prev`.
-fn check_line(line: &str, seq: u64, prev: &str) -> Option<Entry> {
-    let mut value: Value = serde_json::from_str(line).ok()?;
-    let written: String = value.to_string();
-    if written.as_str() != line {
-        return None; // for example a repeated key
-    }
-    let entry: Entry = serde_json::from_value(value.clone()).ok()?;
-    let body = value.as_object_mut()?;
-    body.remove("hash");
-    let ok = entry.seq == seq
-        && body.get("prev")?.as_str()? == prev
-        && matches!(entry.event.as_str(), "sealed" | "purged")
-        && is_id(&entry.id)
-        && entry
-            .files
-            .keys()
-            .all(|k| FILES.contains(&k.as_str()) || photo_number(k).is_some())
-        && sha(value.to_string().as_bytes()) == entry.hash;
-    ok.then_some(entry)
+/// The events of a statement before the one that seals it.
+fn parts(raw: &str, corrected: &str, words: &[Word], notes: &[Note]) -> Vec<(&'static str, Value)> {
+    let text = |ty, text| {
+        let events = pieces(text).into_iter();
+        events.map(move |p| (ty, json!({ "text": p })))
+    };
+    text(TRANSCRIBED, raw)
+        .chain(text(CORRECTED, corrected))
+        .chain(words.chunks(WORDS).map(|w| (TIMED, json!({ "words": w }))))
+        .chain(notes.iter().map(|n| (MARKED, json!(n))))
+        .collect()
 }
 
 /// The photos in a statement's folder: name and number.
@@ -583,175 +1009,5 @@ fn file_hash(path: &Path) -> std::io::Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn store() -> (tempfile::TempDir, Store) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("data")).unwrap();
-        (dir, store)
-    }
-
-    fn draft(s: &Store, text: &str) -> String {
-        let (id, _) = s.create(b"voice").unwrap();
-        let t = Transcript {
-            text: text.into(),
-            ..Default::default()
-        };
-        s.transcribed(&id, &t, 3.0, "demo").unwrap();
-        id
-    }
-
-    fn sealed(s: &Store, text: &str) -> String {
-        let id = draft(s, text);
-        s.seal(&id, text, "A", "B", 0).unwrap();
-        id
-    }
-
-    #[test]
-    fn seals_once_and_reads_back() {
-        let (_dir, s) = store();
-        let id = sealed(&s, "The sling was not inspected. Δp");
-        assert!(s.verify().is_empty());
-        assert_eq!(
-            s.load(&id).unwrap().corrected,
-            "The sling was not inspected. Δp"
-        );
-        assert!(s.seal(&id, "x", "A", "B", 0).is_err());
-        assert!(s.seal("20260101-00000000", "x", "A", "B", 0).is_err());
-        assert!(s.seal("../../etc", "x", "A", "B", 0).is_err());
-        assert_eq!(s.head().0, 1);
-    }
-
-    #[test]
-    fn photos_are_sealed_with_the_statement() {
-        let (_dir, s) = store();
-        let (jpg, png) = (b"\xff\xd8\xff one", b"\x89PNG\r\n\x1a\n two");
-        let id = draft(&s, "x");
-        s.add_photo(&id, 1, png).unwrap();
-        s.add_photo(&id, 1, jpg).unwrap(); // sent again, now as another type
-        assert!(s.seal(&id, "x", "A", "B", 2).is_err(), "photo 2 is missing");
-        s.add_photo(&id, 2, png).unwrap();
-        s.add_photo(&id, 3, jpg).unwrap(); // and then taken off
-        for (n, data) in [(0, &jpg[..]), (MAX_PHOTOS + 1, jpg), (3, b"GIF89a")] {
-            assert!(s.add_photo(&id, n, data).is_err());
-        }
-        s.seal(&id, "x", "A", "B", 2).unwrap();
-        assert!(s.verify().is_empty());
-        let entry = s.sealed().remove(0);
-        assert_eq!(entry.photos(), ["photo-1.jpg", "photo-2.png"]);
-        assert!(!s.root.join(&id).join("photo-3.jpg").exists());
-        assert!(s.add_photo(&id, 1, jpg).is_err(), "changed after sealing");
-        assert!(s.photo(&entry, 3).is_none());
-        let (path, kind) = s.photo(&entry, 2).unwrap();
-        assert_eq!((fs::read(&path).unwrap(), kind), (png.into(), "image/png"));
-        fs::write(path, jpg).unwrap();
-        assert_eq!(s.verify().len(), 1);
-    }
-
-    #[test]
-    fn every_changed_file_is_found() {
-        let (_dir, s) = store();
-        for id in [sealed(&s, "one"), sealed(&s, "two")] {
-            for name in FILES {
-                let path = s.root.join(&id).join(name);
-                let old = fs::read(&path).unwrap();
-                let mut bad = old.clone();
-                *bad.last_mut().unwrap() ^= 1;
-                fs::write(&path, bad).unwrap();
-                assert_eq!(s.verify().len(), 1);
-                assert_eq!(s.verify_one(&id).len(), 1);
-                fs::remove_file(&path).unwrap();
-                assert_eq!(s.verify().len(), 1);
-                fs::write(&path, old).unwrap();
-            }
-        }
-        assert!(s.verify().is_empty());
-    }
-
-    #[test]
-    fn every_changed_ledger_byte_is_found() {
-        let (_dir, s) = store();
-        for t in ["one", "two", "three"] {
-            sealed(&s, t);
-        }
-        let good = fs::read_to_string(s.ledger()).unwrap();
-        for i in 0..good.len() - 1 {
-            let mut bad = good.clone().into_bytes();
-            bad[i] = if bad[i] == b'a' { b'b' } else { b'a' };
-            fs::write(s.ledger(), bad).unwrap();
-            assert!(!s.verify().is_empty(), "byte {i}");
-        }
-        let l: Vec<&str> = good.lines().collect();
-        for bad in [
-            vec![l[1], l[2]],
-            vec![l[0], l[2]],
-            vec![l[1], l[0], l[2]],
-            vec![l[0], l[1], l[2], l[2]],
-            vec![l[0], l[1], l[2], "{}"],
-        ] {
-            fs::write(s.ledger(), bad.join("\n") + "\n").unwrap();
-            assert!(!s.verify().is_empty());
-            let id = draft(&s, "x");
-            assert!(
-                s.seal(&id, "x", "A", "B", 0).is_err(),
-                "sealed on a broken chain"
-            );
-            s.discard(&id);
-        }
-        // Removing the newest entries shows only against a copy of the head
-        fs::write(s.ledger(), good.clone()).unwrap();
-        let head = s.head();
-        fs::write(s.ledger(), l[..2].join("\n") + "\n").unwrap();
-        assert_ne!(s.head(), head);
-    }
-
-    #[test]
-    fn a_power_cut_does_not_block_sealing() {
-        let (dir, s) = store();
-        sealed(&s, "one");
-        let good = fs::read(s.ledger()).unwrap();
-        for cut in [1, 20, good.len() - 1] {
-            let mut torn = good.clone();
-            torn.extend(&good[..cut]);
-            fs::write(s.ledger(), torn).unwrap();
-            let s = Store::open(&dir.path().join("data")).unwrap();
-            assert_eq!(fs::read(s.ledger()).unwrap(), good);
-            assert!(s.verify().is_empty());
-        }
-        sealed(&s, "two");
-        assert!(s.verify().is_empty());
-    }
-
-    #[test]
-    fn old_statements_are_deleted_and_the_chain_still_verifies() {
-        let (_dir, s) = store();
-        // Make one that is 61 days old
-        let new = draft(&s, "old");
-        let day = Local::now().date_naive() - Days::new(61);
-        let old = format!("{}{}", day.format("%Y%m%d"), &new[8..]);
-        fs::rename(s.root.join(&new), s.root.join(&old)).unwrap();
-        s.seal(&old, "old", "A", "B", 0).unwrap();
-        let keep = sealed(&s, "keep");
-        let (forgotten, waiting) = (draft(&s, "forgotten"), draft(&s, "waiting"));
-        let forgotten_old = format!("{}{}", day.format("%Y%m%d"), &forgotten[8..]);
-        fs::rename(s.root.join(forgotten), s.root.join(&forgotten_old)).unwrap();
-
-        assert_eq!(s.purge(None).unwrap(), 0);
-        assert!(s.root.join(&old).exists());
-        assert!(!s.root.join(&forgotten_old).exists());
-        assert_eq!(s.purge(Some(60)).unwrap(), 1);
-        assert!(!s.root.join(&old).exists());
-        assert!(s.root.join(&waiting).exists());
-        assert!(s.verify().is_empty());
-        assert_eq!(
-            s.sealed().iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-            [keep]
-        );
-        // A deleted statement can't be sealed again under its old number
-        fs::create_dir(s.root.join(&old)).unwrap();
-        assert!(s.seal(&old, "x", "A", "B", 0).is_err());
-        assert_eq!(s.purge(Some(60)).unwrap(), 0);
-        assert!(!s.root.join(&old).exists());
-    }
-}
+#[path = "store_tests.rs"]
+mod tests;

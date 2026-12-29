@@ -4,7 +4,7 @@ use crate::audio::{MAX_SECONDS, RATE, UserError, check_wav, user};
 use crate::engine::Engine;
 use crate::models::{self, Model};
 use crate::search::Search;
-use crate::store::{Entry, Statement, Store, random_hex};
+use crate::store::{Area, Entry, NewNote, Sealing, Statement, Store, random_hex};
 use crate::text::{Flagger, icam_draft};
 use anyhow::Context as _;
 use axum::body::Bytes;
@@ -186,6 +186,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/metrics", get(metrics))
         .route("/report/{id}", get(report))
         .route("/audio/{id}", get(audio))
+        .route("/note/{id}/{n}", get(note))
         .route("/photo/{id}/{n}", get(photo))
         .route("/v1/models", get(v1_models))
         .route("/v1/chat/completions", post(chat))
@@ -353,7 +354,7 @@ async fn statements(State(app): Shared) -> Result<Json<Value>, Fail> {
                 }),
             })
             .collect();
-        let mut problems = app.store.verify_chain();
+        let mut problems: Vec<String> = app.store.problem().into_iter().collect();
         let last = app.last_check.lock().unwrap_or_else(PoisonError::into_inner);
         for p in &last.problems {
             if !problems.contains(p) {
@@ -408,6 +409,8 @@ struct Seal {
     consent: bool,
     #[serde(default)]
     photos: usize,
+    #[serde(default)]
+    notes: Vec<NewNote>,
 }
 
 fn parse<T: for<'a> Deserialize<'a>>(body: &[u8]) -> Result<T, UserError> {
@@ -424,15 +427,29 @@ async fn seal(
     if text.is_empty() || speaker.is_empty() || reviewer.is_empty() {
         user("The statement, the speaker and the reviewer are all needed.")?;
     }
-    if text.len() > 200_000 || speaker.len() > 500 || reviewer.len() > 500 {
+    // Five minutes of speech is about 5,000 bytes
+    if text.len() > 20_000 || speaker.len() > 500 || reviewer.len() > 500 {
         user("The text is too long.")?;
+    }
+    if s.notes.iter().any(|n| n.text.trim().is_empty()) {
+        user("A photo note is empty.")?;
+    }
+    if s.notes.iter().any(|n| n.text.len() > 20_000) {
+        user("A photo note is too long.")?;
     }
     if !s.checked || !s.consent {
         user("Confirm the checks before sealing.")?;
     }
     let (text, speaker, reviewer) = (text.to_string(), speaker.to_string(), reviewer.to_string());
     blocking(move || {
-        let hash = app.store.seal(&id, &text, &speaker, &reviewer, s.photos)?;
+        let sealing = Sealing {
+            corrected: &text,
+            speaker: &speaker,
+            reviewer: &reviewer,
+            photos: s.photos,
+            notes: &s.notes,
+        };
+        let hash = app.store.seal(&id, &sealing)?;
         app.search.wake();
         Ok(Json(json!({ "id": id, "hash": hash })))
     })
@@ -557,7 +574,14 @@ async fn report(State(app): Shared, Path(id): Path<String>) -> Result<Response, 
             record: r,
             raw,
             corrected,
-        } = app.store.load(&id)?;
+            notes,
+            ..
+        } = match app.store.load(&id) {
+            Err(_) if !problems.is_empty() => {
+                user(format!("Evidence check failed: {}", problems.join(" ")))?
+            }
+            other => other?,
+        };
         let p = |class: &str, text: &str| format!("<p class={class}>{}</p>", escape(text));
         let state = if problems.is_empty() {
             p(
@@ -590,13 +614,41 @@ async fn report(State(app): Shared, Path(id): Path<String>) -> Result<Response, 
         let photos: String = (1..=entry.photos().len())
             .map(|n| {
                 let url = format!("../photo/{}/{n}", escape(&r.id));
-                format!("<a href=\"{url}\"><img src=\"{url}\" alt=\"Photo {n}\" /></a>")
+                let here: Vec<_> = (1..).zip(&notes).filter(|(_, m)| m.photo == n).collect();
+                let marks: Vec<(usize, Area)> = here.iter().map(|(k, m)| (*k, m.area)).collect();
+                let items: String = here
+                    .iter()
+                    .map(|(k, m)| {
+                        format!(
+                            "<li value={k}><p class=text>{}</p>\
+                             <audio controls preload=none src=\"../note/{}/{k}\"></audio>\
+                             <p class=soft>Corrections: {}</p></li>",
+                            escape(&m.corrected),
+                            escape(&r.id),
+                            if m.raw == m.corrected {
+                                "none".into()
+                            } else {
+                                corrections(&m.raw, &m.corrected)
+                            }
+                        )
+                    })
+                    .collect();
+                let list = if items.is_empty() {
+                    items
+                } else {
+                    format!("<ol>{items}</ol>")
+                };
+                format!(
+                    "<figure><a class=marked href=\"{url}\"><img src=\"{url}\" \
+                     alt=\"Photo {n}\" />{}</a>{list}</figure>",
+                    marks_svg(&marks)
+                )
             })
             .collect();
         let photos = if photos.is_empty() {
             photos
         } else {
-            format!("<section><h2>Photos</h2><div class=photos>{photos}</div></section>")
+            format!("<section class=shown><h2>Photos</h2>{photos}</section>")
         };
         Ok(html(fill(
             include_str!("../web/report.html"),
@@ -619,6 +671,30 @@ async fn report(State(app): Shared, Path(id): Path<String>) -> Result<Response, 
         )))
     })
     .await
+}
+
+/// Numbered rectangles to lay over a photo. The photo itself is never changed.
+pub fn marks_svg(marks: &[(usize, Area)]) -> String {
+    if marks.is_empty() {
+        return String::new();
+    }
+    let shapes: String = marks
+        .iter()
+        .map(|(n, a)| {
+            let part = |v: f64| format!("{:.2}%", v * 100.0);
+            let (x, y) = (part(a.x), part(a.y));
+            let place = format!(
+                "x=\"{x}\" y=\"{y}\" width=\"{}\" height=\"{}\"",
+                part(a.width),
+                part(a.height)
+            );
+            format!(
+                "<rect class=\"edge\" {place}></rect><rect {place}></rect>\
+                 <text x=\"{x}\" y=\"{y}\" dx=\"7\" dy=\"21\">{n}</text>"
+            )
+        })
+        .collect();
+    format!("<svg aria-hidden=\"true\">{shapes}</svg>")
 }
 
 fn corrections(raw: &str, corrected: &str) -> String {
@@ -650,7 +726,7 @@ async fn photo(State(app): Shared, Path((id, n)): Path<(String, usize)>) -> Resu
     .await
 }
 
-/// Part of the recording if the browser asks for one: it needs that to jump to a word.
+/// The voice of a statement.
 async fn audio(
     State(app): Shared,
     Path(id): Path<String>,
@@ -661,6 +737,28 @@ async fn audio(
         Ok(std::fs::read(app.store.audio(&id)?).context("can't read a recording")?)
     })
     .await?;
+    Ok(play(data, &headers))
+}
+
+/// The voice of a photo note.
+async fn note(
+    State(app): Shared,
+    Path((id, n)): Path<(String, usize)>,
+    headers: HeaderMap,
+) -> Result<Response, Fail> {
+    let data = blocking(move || {
+        let entry = find_sealed(&app, &id)?;
+        let Some(path) = app.store.note(&entry, n) else {
+            return Err(Fail::Status(StatusCode::NOT_FOUND, "Unknown note."));
+        };
+        Ok(std::fs::read(path).context("can't read a recording")?)
+    })
+    .await?;
+    Ok(play(data, &headers))
+}
+
+/// Part of the recording if the browser asks for one: it needs that to jump to a word.
+fn play(data: Vec<u8>, headers: &HeaderMap) -> Response {
     let kind = (header::CONTENT_TYPE, "audio/wav".to_string());
     let ranges = (header::ACCEPT_RANGES, "bytes".to_string());
     let len = data.len();
@@ -675,14 +773,14 @@ async fn audio(
                 .map_or(len, |e: usize| e.saturating_add(1).min(len));
             (start < end).then_some((start, end))
         });
-    Ok(match range {
+    match range {
         Some((start, end)) => {
             let part = format!("bytes {start}-{}/{len}", end - 1);
             let head = [kind, ranges, (header::CONTENT_RANGE, part)];
             (StatusCode::PARTIAL_CONTENT, head, data[start..end].to_vec()).into_response()
         }
         None => ([kind, ranges], data).into_response(),
-    })
+    }
 }
 
 async fn v1_models(State(app): Shared) -> Json<Value> {

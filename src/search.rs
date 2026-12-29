@@ -158,6 +158,9 @@ impl Search {
     /// Statements that can't be found yet, because they wait for their turn.
     pub fn waiting(&self, store: &Store) -> usize {
         let plan = self.plan(store);
+        if !plan.remove.is_empty() {
+            return store.sealed().len(); // deleting makes the list of words again
+        }
         let ids = plan.texts.iter().chain(&plan.photos).map(|e| &e.id);
         ids.collect::<HashSet<_>>().len()
     }
@@ -200,14 +203,19 @@ impl Search {
             } else if let Some(e) = plan.texts.first() {
                 self.add(&e.id, "text", || {
                     let s = store.load(&e.id)?;
-                    let text = &s.corrected;
                     Ok(Request::Text {
                         id: e.id.clone(),
                         day: day(&e.id),
                         english: s.record.language == "en",
-                        passages: passages(text)
+                        passages: s
+                            .texts()
                             .into_iter()
-                            .map(|(a, b)| (a, b, text[a..b].to_string()))
+                            .flat_map(|(start, text)| {
+                                let found = passages(text).into_iter();
+                                found.map(move |(a, b)| {
+                                    (start + a, start + b, text[a..b].to_string())
+                                })
+                            })
                             .collect(),
                     })
                 });

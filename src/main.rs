@@ -4,6 +4,7 @@ mod audio;
 mod engine;
 #[cfg(feature = "search")]
 mod index;
+mod ledger;
 mod models;
 mod notify;
 mod pages;
@@ -25,8 +26,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use store::{Statement, Store, random_hex};
+use store::{Statement, Store, make_folder, random_hex};
 use text::Flagger;
+use vesdb_store::StoreError;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -52,7 +54,7 @@ enum Command {
         #[command(flatten)]
         speech: SpeechArgs,
     },
-    /// Check the evidence chain and every file
+    /// Check the log, its signatures and every file
     Verify(DataArgs),
     /// Accuracy so far, from the corrections people made
     Metrics {
@@ -61,7 +63,7 @@ enum Command {
         #[arg(long)]
         terms: Option<PathBuf>,
     },
-    /// Delete the content of old statements. The chain still verifies
+    /// Delete the content of old statements. The log still verifies
     Purge {
         #[command(flatten)]
         data: DataArgs,
@@ -191,7 +193,11 @@ fn metrics(store: &Store, flagger: &Flagger) -> serde_json::Value {
     let measured: BTreeMap<String, text::Metrics> = groups
         .into_iter()
         .map(|(name, list)| {
-            let pairs = list.iter().map(|s| (s.raw.as_str(), s.corrected.as_str()));
+            let pairs = list.iter().flat_map(|s| {
+                let notes = s.notes.iter();
+                std::iter::once((s.raw.as_str(), s.corrected.as_str()))
+                    .chain(notes.map(|n| (n.raw.as_str(), n.corrected.as_str())))
+            });
             (name, flagger.measure(pairs))
         })
         .collect();
@@ -217,22 +223,28 @@ fn main() -> Result<()> {
         }
         Command::Benchmark { wav, speech } => benchmark(&wav, &speech),
         Command::Verify(a) => {
-            let store = Store::open(&a.data)?;
+            let store = Store::read(&a.data)?;
             let problems = store.verify();
             if !problems.is_empty() {
                 bail!("evidence check failed\n{}", problems.join("\n"));
             }
-            let (entries, head) = store.head();
-            println!("OK, {entries} ledger entries. Head: {head}");
+            let (size, root) = store.head();
+            println!("OK, {size} events. Root: {root}");
             Ok(())
         }
         Command::Metrics { data, terms } => {
-            let m = metrics(&Store::open(&data.data)?, &Flagger::new(terms.as_deref())?);
+            let m = metrics(&Store::read(&data.data)?, &Flagger::new(terms.as_deref())?);
             println!("{}", serde_json::to_string_pretty(&m)?);
             Ok(())
         }
         Command::Purge { data, days } => {
-            let n = Store::open(&data.data)?.purge(Some(days))?;
+            let store = match Store::open(&data.data) {
+                Err(e) if matches!(e.downcast_ref(), Some(StoreError::Locked)) => {
+                    bail!("the server is running. Stop it first, or set VOICE_NOTE_RETENTION_DAYS")
+                }
+                other => other?,
+            };
+            let n = store.purge(Some(days))?;
             println!("Deleted the content of {n} statements");
             Ok(())
         }
@@ -288,7 +300,7 @@ fn access(data: &Path) -> Result<Access> {
     let text = match read() {
         Some(t) => t,
         None => {
-            Store::open(data)?; // makes the folder, readable by this user only
+            make_folder(data)?;
             let text = format!("{}\n{}\n", random_hex(5), random_hex(32));
             std::fs::write(&path, &text)
                 .with_context(|| format!("can't write {}", path.display()))?;

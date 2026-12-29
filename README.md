@@ -1,7 +1,7 @@
 # Voice Note
 
 Spoken incident statements for industrial sites. Someone records what happened on a
-tablet, with photos if they help. The machine writes it down, a person corrects it
+tablet, and can mark parts of photos and say what they show. The machine writes it down, a person corrects it
 against the recording and signs it, and the result is sealed so that any later change
 shows. Past statements, recordings and photos can be searched by what happened or with
 a photo.
@@ -12,9 +12,9 @@ nothing leaves the machine once a model is downloaded.
 **[User guide](docs/user-guide.md)**: how to take a statement, search, and look after the
 box.
 
-| 1. Add photos and record | 2. Correct the words that matter most |
+| 1. Mark photos, and record | 2. Correct the words that matter most |
 | --- | --- |
-| <img src="docs/images/photos.png" width="400" alt="Two photos added to a statement"><br><img src="docs/images/recording.png" width="400" alt="Recording a statement"> | <img src="docs/images/correct.png" width="400" alt="The text with negations, numbers, equipment and places highlighted"> |
+| <img src="docs/images/mark.png" width="400" alt="A rectangle on a photo with a spoken note"><br><img src="docs/images/recording.png" width="400" alt="Recording a statement"> | <img src="docs/images/correct.png" width="400" alt="The text with negations, numbers, equipment and places highlighted"> |
 | **3. Sign and seal** | **4. Find it again** |
 | <img src="docs/images/seal.png" width="400" alt="Names of the speaker and the person who checked"><br><img src="docs/images/sealed.png" width="400" alt="A sealed statement and the list of statements"> | <img src="docs/images/search.png" width="400" alt="Search results with the passage, the recording and the photo"> |
 
@@ -105,7 +105,8 @@ inside the same server.
 | Memory runs out | The system ends the speech engine before anything else |
 | Search crashes or hangs | It also has its own process. Recording and sealing go on |
 | The server crashes or hangs | systemd starts it again, for ever. Tablets stay logged in, and a statement being corrected can still be sealed |
-| Power is lost while sealing | The unfinished ledger line is set aside at the next start. A sealed statement was already on disk |
+| Power is lost while sealing | The unfinished part is erased at the next start. A sealed statement was already on disk |
+| The log is damaged or changed | The server still runs and says so. Nothing can be sealed until someone has looked into it |
 | Nobody speaks | Speech models invent text in silence. Only parts with speech reach the model, and the tablet says which parts were left out |
 
 The engine runs at low priority on 2 cores and frees its memory after 10 idle minutes.
@@ -113,26 +114,38 @@ The engine runs at low priority on 2 cores and frees its memory after 10 idle mi
 
 ## Evidence
 
-Each statement keeps the recording, the photos, the machine's text, the corrected text and the
-record. `ledger.jsonl` chains their SHA-256 hashes. Every file is checked at the start
-and once a day, and on demand:
+The words are events in [Vesdb](https://github.com/dhaneshkk/test1_vesdb), an append-only
+log with a signed Merkle tree. It runs inside this program, in the folder `vesdb` of the
+data. The recordings and photos are files next to it, and the log holds their SHA-256.
+Everything is checked at the start and once a day, and on demand, also while the server
+runs:
 
 ```sh
 voice-note verify --data /var/lib/voice-note/statements
 ```
 
-`proofs/evidence_chain.lean` proves that two ledgers with the same head hash are the
-same ledger, if nobody can find a SHA-256 collision. What this does **not** cover:
+A power cut can keep only a part of a statement's events, so the one that seals it comes
+last. `proofs/sealing.lean` proves that a statement which counts as sealed is complete,
+and that one whose last event is erased is erased completely. The proofs about the log
+itself are in Vesdb.
 
-- Someone who controls the machine can remove the newest entries or write a whole new
-  chain. Copy the head hash that `verify` prints to another system, regularly.
+What this does **not** cover:
+
+- The key that signs the log, `vesdb.key`, is on the same machine. Someone who controls
+  the machine can remove the newest entries or write a whole new log. Copy the size and
+  the root that `verify` prints to another system, regularly.
 - The names of the speaker and the reviewer are typed, not proven.
 - The machine's clock is trusted.
 
-The ledger never holds words, voice or photos, so old content can be deleted while the chain
-still verifies. That is off until you set `VOICE_NOTE_RETENTION_DAYS`. Recordings that
-were never sealed are always deleted after 7 days. Deleted statements leave the search
-index within about a minute while the server runs, or else after its next start.
+Old content can be deleted while the log still verifies: the words are overwritten in the
+log, and the files are removed. That is off until you set `VOICE_NOTE_RETENTION_DAYS`.
+Recordings that were never sealed are always deleted after 7 days. Deleted statements
+leave the search index within about a minute while the server runs, or else after its
+next start. On flash storage, and in backups, old copies can remain.
+
+**Updating from a version before Vesdb:** make a backup first. Statements are moved at
+the first start, after their old hash chain was checked. `ledger.jsonl` stays, and each
+statement keeps its old hash. An older version can't read new statements.
 
 Voice recordings are personal data. The page asks for the speaker's agreement, but
 check the rules that apply to your site.
@@ -164,7 +177,7 @@ tests/search.py                     # the real search, needs the search models
 
 Native code only runs in child processes: `src/worker.rs` for speech, looked after by
 `src/engine.rs`, and `src/index.rs` for search, looked after by `src/search.rs`. The
-search page is in `src/pages.rs`, and `src/store.rs` holds the evidence. Don't apply `cargo clippy --fix` to
-`check_line` in `store.rs`: it compares the exact text of a ledger line.
+search page is in `src/pages.rs`. `src/store.rs` holds the evidence, and `src/ledger.rs`
+only reads the format from before Vesdb. It runs on Linux and macOS, not on Windows.
 
 `tests/jfk.wav` is from John F. Kennedy's 1961 inaugural address, in the public domain.

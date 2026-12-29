@@ -2,8 +2,7 @@
 
 use crate::audio::{UserError, user};
 use crate::search::Found;
-use crate::server::{App, MAX_PHOTO};
-use crate::store::Statement;
+use crate::server::{App, MAX_PHOTO, marks_svg};
 use crate::text::{Flag, passages};
 use anyhow::Context as _;
 use base64::prelude::{BASE64_STANDARD, Engine as _};
@@ -13,7 +12,7 @@ use topcoat::context::{Cx, context};
 use topcoat::router::content::multipart::Multipart;
 use topcoat::router::tower::TowerService;
 use topcoat::router::{BodyLimit, Router, page, query_params, route};
-use topcoat::view::{BoxView, View, ViewExt, component, view};
+use topcoat::view::{BoxView, Unescaped, View, ViewExt, component, view};
 
 pub fn service(app: Arc<App>) -> TowerService {
     let router = Router::builder()
@@ -31,10 +30,12 @@ pub struct Card {
     pub speaker: String,
     pub day: String,
     pub passage: String,
-    /// Where the passage starts in the recording, in seconds.
-    pub from: f64,
-    /// The photo that was found, if one was.
+    /// The recording, and where the passage starts in it.
+    audio: String,
+    /// The photo that was found, or that the passage is about.
     pub found: Option<usize>,
+    /// The rectangles on that photo.
+    marks: String,
     pub photos: usize,
 }
 
@@ -176,26 +177,52 @@ pub fn cards(app: &App, found: &Found) -> (Vec<Card>, Vec<Card>) {
 /// None if the statement was deleted or damaged since it was indexed.
 fn card(app: &App, id: &str, at: Option<(usize, usize)>, found: Option<usize>) -> Option<Card> {
     let entry = app.store.sealed().into_iter().find(|e| e.id == id)?;
-    let Statement {
-        record, corrected, ..
-    } = app.store.load(id).ok()?;
-    let (start, end) = at.or_else(|| passages(&corrected).first().copied())?;
-    let passage = corrected.get(start..end)?;
-    // The first words may be new, so take the first one that the machine also heard
-    let flag = Flag {
-        start,
-        end,
-        kind: "",
+    let s = app.store.load(id).ok()?;
+    let texts = s.texts();
+    // Which text it is in: 0 is the statement, and then the notes
+    let (part, span) = match at {
+        Some((a, b)) => {
+            let part = texts.iter().rposition(|(start, _)| *start <= a)?;
+            let start = texts[part].0;
+            (part, Some((a - start, b - start)))
+        }
+        // For a photo, what was said about it
+        None => {
+            let note = s.notes.iter().position(|n| Some(n.photo) == found);
+            (note.map_or(0, |k| k + 1), None)
+        }
     };
-    let from = app.flagger.times(&corrected, &[flag], &record.words);
+    let text = texts[part].1;
+    let (start, end) = span.or_else(|| passages(text).first().copied())?;
+    let passage = text.get(start..end)?;
+    let (audio, found) = if part > 0 {
+        let photo = s.notes[part - 1].photo;
+        (format!("/note/{id}/{part}"), Some(photo))
+    } else {
+        // The first words may be new, so take the first one that the machine also heard
+        let flag = Flag {
+            start,
+            end,
+            kind: "",
+        };
+        let from = app.flagger.times(text, &[flag], &s.words);
+        let from = from[0].map_or(0.0, |(ms, _)| (ms as f64 / 1000.0 - 0.7).max(0.0));
+        (format!("/audio/{id}#t={from:.1}"), found)
+    };
+    let marks: Vec<_> = (1..)
+        .zip(&s.notes)
+        .filter(|(_, n)| Some(n.photo) == found)
+        .map(|(k, n)| (k, n.area))
+        .collect();
     Some(Card {
         id: id.into(),
-        speaker: record.speaker,
-        day: record.sealed_at.get(..10)?.into(),
+        day: s.record.sealed_at.get(..10)?.into(),
         passage: passage.into(),
-        from: from[0].map_or(0.0, |(ms, _)| (ms as f64 / 1000.0 - 0.7).max(0.0)),
+        audio,
         found,
+        marks: marks_svg(&marks),
         photos: entry.photos().len(),
+        speaker: s.record.speaker,
     })
 }
 
@@ -293,7 +320,7 @@ async fn whole_page(
 
 #[component]
 async fn result(cx: &Cx, card: Card) -> topcoat::Result<impl View> {
-    let audio = format!("/audio/{}#t={:.1}", card.id, card.from);
+    let marks = Unescaped::new_unchecked(card.marks); // only numbers
     let report = format!("/report/{}", card.id);
     let link = |n: usize| format!("/photo/{}/{n}", card.id);
     let main = card
@@ -307,11 +334,11 @@ async fn result(cx: &Cx, card: Card) -> topcoat::Result<impl View> {
         <section class="result">
             <p class="soft">(card.day) ", " (card.speaker)</p>
             if let Some((photo, like)) = main {
-                <a href=(photo.clone())><img class="found" src=(photo) alt="Photo that was found"></a>
+                <a class="marked" href=(photo.clone())><img class="found" src=(photo) alt="Photo that was found">(marks)</a>
                 <p><a href=(like)>"Find photos like this one"</a></p>
             }
             <p class="q" dir="auto">(card.passage)</p>
-            <audio controls="" preload="none" src=(audio)></audio>
+            <audio controls="" preload="none" src=(card.audio)></audio>
             if !others.is_empty() {
                 <div class="photos">
                     for photo in others {

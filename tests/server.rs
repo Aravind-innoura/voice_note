@@ -102,7 +102,10 @@ impl Server {
     fn folders(&self) -> usize {
         std::fs::read_dir(self.data.path())
             .unwrap()
-            .filter(|e| e.as_ref().unwrap().file_type().unwrap().is_dir())
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with("20")
+            })
             .count()
     }
 }
@@ -168,28 +171,72 @@ fn records_corrects_and_seals() {
     assert_eq!(s.post(&format!("{photos}/1"), photo).0, 400, "sealed");
 
     // Someone edits the text on disk
-    std::fs::write(s.data.path().join(id).join("corrected.txt"), "It was safe.").unwrap();
+    let log = s.data.path().join("vesdb/payloads.log");
+    let mut data = std::fs::read(&log).unwrap();
+    let at = data.windows(8).position(|w| w == b"not safe").unwrap();
+    data[at..at + 3].copy_from_slice(b"now");
+    std::fs::write(&log, data).unwrap();
     let (_, report) = s.get(&format!("/report/{id}"));
     assert!(
         String::from_utf8(report)
             .unwrap()
             .contains("Evidence check failed")
     );
-    assert_eq!(
-        s.post("/api/verify", b"").1["problems"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    let problems = |v: &Value| v["problems"].as_array().unwrap().len();
+    assert!(problems(&s.post("/api/verify", b"").1) > 0);
     let list: Value = serde_json::from_slice(&s.get("/api/statements").1).unwrap();
-    assert_eq!(list["problems"].as_array().unwrap().len(), 1);
+    assert!(problems(&list) > 0);
     let verify = program()
         .args(["verify", "--data"])
         .arg(s.data.path())
         .output()
         .unwrap();
     assert!(!verify.status.success());
+}
+
+#[test]
+fn photo_notes_are_sealed_and_shown() {
+    let s = start(&[], "");
+    let new = || {
+        let (status, r) = s.post("/api/statements", &wav(2));
+        assert_eq!(status, 200, "{r}");
+        r["id"].as_str().unwrap().to_string()
+    };
+    let (id, spoken) = (new(), new());
+    let photo = format!("/api/statements/{id}/photos/1");
+    assert_eq!(s.post(&photo, b"\xff\xd8\xff a photo").0, 200);
+    let send = |note: Value| {
+        let mut body: Value = serde_json::from_slice(&seal("It fell.")).unwrap();
+        body["photos"] = json!(1);
+        body["notes"] = json!([note]);
+        s.post(
+            &format!("/api/statements/{id}/seal"),
+            body.to_string().as_bytes(),
+        )
+    };
+    let good = json!({ "draft": spoken, "photo": 1, "text": "The <rail> is bent.",
+        "x": 0.25, "y": 0.5, "width": 0.125, "height": 0.25 });
+    for (key, bad) in [
+        ("x", json!(0.9)),
+        ("width", json!("\"><script>")),
+        ("photo", json!(2)),
+        ("text", json!(" ")),
+        ("draft", json!("20260101-00000000")),
+    ] {
+        let mut note = good.clone();
+        note[key] = bad;
+        assert_eq!(send(note).0, 400, "{key}");
+    }
+    let (status, r) = send(good);
+    assert_eq!(status, 200, "{r}");
+    let (_, report) = s.get(&format!("/report/{id}"));
+    let report = String::from_utf8(report).unwrap();
+    assert!(report.contains("Evidence check passed"));
+    assert!(report.contains("The &lt;rail&gt; is bent."));
+    assert!(report.contains(r#"<rect x="25.00%" y="50.00%" width="12.50%" height="25.00%">"#));
+    assert_eq!(s.get(&format!("/note/{id}/1")), (200, wav(2)));
+    assert_eq!(s.get(&format!("/note/{id}/2")).0, 404);
+    assert_eq!(s.folders(), 1, "the recording of the note was left behind");
 }
 
 #[test]
