@@ -14,12 +14,16 @@ nothing leaves the machine once a model is downloaded.
 You need Rust 1.89 or newer, a C++ compiler and CMake.
 
 ```sh
+git clone https://github.com/dhaneshkk/voice_note
+cd voice_note
 cargo build --release
-target/release/voice-note download nano      # 530 MB
-target/release/voice-note serve              # then open http://127.0.0.1:8080
+target/release/voice-note download nano    # 530 MB, once
+target/release/voice-note serve
 ```
 
-`serve --model demo` runs without a model, with fixed text.
+Then open http://127.0.0.1:8080 in a browser. To look at the pages without the
+download, skip that step and run `target/release/voice-note serve --model demo`. It
+shows a fixed example text, not what you say.
 
 ## Install on an edge box
 
