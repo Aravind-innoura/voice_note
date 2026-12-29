@@ -102,6 +102,30 @@
                 photo and say what it shows. Up to 10 photos.
               </p>
               <div id="photos" class="photos" hidden></div>
+              <!-- Shown until there is a photo: a place to put one, rather than
+                   a warning about the one that is missing. -->
+              <div id="photohint" class="empty">
+                <span class="empty-icon" aria-hidden="true">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path
+                      d="M3 8.5A2.5 2.5 0 0 1 5.5 6h1.1a2 2 0 0 0 1.7-.9l.5-.8A1.5 1.5 0 0 1 10.1 3h3.8a1.5 1.5 0 0 1 1.3.7l.5.8a2 2 0 0 0 1.7.9h1.1A2.5 2.5 0 0 1 21 8.5v9A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"
+                    />
+                    <circle cx="12" cy="13" r="3.6" />
+                  </svg>
+                </span>
+                <p class="empty-title">No photos yet</p>
+                <p class="soft">
+                  Take a photo of what you saw, or choose one from the tablet.
+                  Add at least one to go on to recording.
+                </p>
+              </div>
               <div class="row">
                 <button id="snap" class="plain">Take a photo</button
                 ><button id="choose" class="plain">Choose photos</button
@@ -126,9 +150,6 @@
                   ><button id="camoff" class="plain">Cancel</button>
                 </div>
               </div>
-              <p id="photohint" class="note">
-                Add at least one photo to go on to recording.
-              </p>
             </section>
 
             <dialog id="editor" aria-labelledby="edit_title">
@@ -138,7 +159,10 @@
                 number below to change a note.
               </p>
               <div id="err2" role="alert" hidden></div>
-              <canvas id="board"></canvas>
+              <canvas
+                id="board"
+                aria-label="The photo. Drag on it to draw a rectangle around the part you want to talk about."
+              ></canvas>
               <div id="chips" class="row"></div>
               <div id="notebox" hidden>
                 <label class="tick"
@@ -157,11 +181,15 @@
                 </div>
                 <p id="nwait" role="status" hidden>Transcribing.</p>
                 <div id="nready" hidden>
-                  <label for="nplay">Note</label
-                  ><audio id="nplay" controls></audio>
+                  <p class="lbl" id="nplay_lbl">Note</p>
+                  <audio
+                    id="nplay"
+                    controls
+                    aria-labelledby="nplay_lbl"
+                  ></audio>
                   <label for="ntext"
                     >Listen, and fix every word that is wrong</label
-                  ><textarea id="ntext" spellcheck="true"></textarea>
+                  ><textarea id="ntext" spellcheck="true" dir="auto"></textarea>
                   <p id="nmarked"></p>
                 </div>
               </div>
@@ -203,8 +231,12 @@
                 You can still use an audio file.
               </p>
               <div id="ready" hidden>
-                <label for="play1">Recording</label
-                ><audio id="play1" controls></audio>
+                <p class="lbl" id="play1_lbl">Recording</p>
+                <audio
+                  id="play1"
+                  controls
+                  aria-labelledby="play1_lbl"
+                ></audio>
                 <div class="row">
                   <button id="send">Transcribe</button
                   ><button id="again" class="plain">Record again</button>
@@ -219,7 +251,12 @@
               <h2>Correct the text</h2>
               <p>Listen while you read. Fix every word that is wrong.</p>
               <div id="notices"></div>
-              <audio id="play2" controls></audio> <label for="text"
+              <audio
+                id="play2"
+                controls
+                aria-label="The recording of this statement"
+              ></audio>
+              <label for="text"
                 >Statement</label
               ><textarea id="text" spellcheck="true" dir="auto"></textarea>
               <h3>Check these words first</h3>

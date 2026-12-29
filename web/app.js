@@ -51,12 +51,19 @@ const clock = (seconds) =>
   Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
 
 // 1 = photos, 2 = record, 3 = correct, 4 = seal, 5 = done. Earlier steps get ticked.
+const STEP_NAMES = ["Photos", "Record", "Correct", "Seal"];
 function setStep(n) {
   for (const i of [1, 2, 3, 4]) {
     const box = $("step" + i);
     box.classList.toggle("done", i < n);
     if (i === n) box.setAttribute("aria-current", "step");
     else box.removeAttribute("aria-current");
+    // The tick replaces the number, and the number was all a screen reader had
+    // to say where you are in the four steps.
+    box.setAttribute(
+      "aria-label",
+      `Step ${i} of 4, ${STEP_NAMES[i - 1]}${i < n ? ", done" : ""}`,
+    );
     $("step" + i + "n").textContent = i < n ? "\u2713" : String(i);
   }
 }
