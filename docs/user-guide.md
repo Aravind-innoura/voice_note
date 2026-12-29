@@ -15,14 +15,15 @@ The people, incidents and photos in the pictures are invented.
 ## The short version
 
 1. Ask the speaker to agree to be recorded.
-2. Take photos, if you need any. Draw rectangles on them, and say what they show.
+2. Take a photo. Draw rectangles on it, and say what they show.
 3. Record what happened. Up to 5 minutes.
 4. Listen again and fix every wrong word, in the photo notes too. Check **no / not** and
    the numbers first.
 5. Enter both names and seal.
 
-**Do not reload or close the page before you seal.** The page can't open an unfinished
-statement again, so you would have to start over.
+**Do not reload or close the page before you seal.** If it does reload, the tablet picks
+up where you left off and says so at the top. Don't rely on it: another tablet, a
+cleared browser or a private window starts with nothing.
 
 First help anyone who is hurt and follow the site's emergency procedure. This app does
 not alert anyone.
@@ -44,15 +45,18 @@ and photos. Lock the screen when you put it down.
 
 ![The Photos section with two pictures added](images/photos.png)
 
-Photos are optional. The voice note you record next belongs to them, and they are sealed
-together. To talk about one photo, or a part of it, see below.
+**A photo is needed.** The voice note you record next belongs to it, and the two are
+sealed together. The Record part of the page does not appear until a photo is added. To
+talk about one photo, or a part of it, see below.
 
 1. Press **Take a photo** to use the camera, or **Choose photos** for pictures already on
    the tablet. JPEG and PNG work, up to 10 photos of 25 MB each.
 2. Press **Remove** to take a photo off again.
 
-- **Take the photos before you record.** On some tablets, opening the camera can reload
-  the page, and everything on it would be lost.
+- **Take the photos before you record.** **Take a photo** opens the camera on the page
+  itself. If the browser refuses it, the camera app opens instead, and on some tablets
+  that reloads the page; what you had is kept and comes back, but check it is still
+  there before you go on.
 - Only take photos where it is safe and the site allows it. In hazardous areas an
   ordinary tablet or phone may be forbidden.
 - Leave out people's faces and injuries unless the investigation needs them.

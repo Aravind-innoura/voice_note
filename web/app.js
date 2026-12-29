@@ -1,6 +1,14 @@
 const $ = (i) => document.getElementById(i),
   H = { "X-Statement": "1", "Content-Type": "application/json" };
+const LIMIT = 300; // the longest recording the server accepts, in seconds
+
 let wav, url, id, recorder, timer, checking;
+// Set once the statement is sealed, so leaving afterwards is not a loss.
+let sealed = false;
+// Set just before a reload we asked for, to tell it apart from a mis-tap.
+let leaving = false;
+// Clear pressed while recording: the audio being captured must be thrown away.
+let discarding = false;
 const fail = (m) => {
   // An open photo covers the page
   const e = $($("editor").open ? "err2" : "err");
@@ -32,8 +40,70 @@ function consented(from) {
   $("consent").checked = $("consent2").checked = yes;
   $("rec").disabled = $("nrec").disabled = !yes || !canRecord;
   $("pick").disabled = !yes;
+  $("needconsent").hidden = yes;
+  keepSoon();
 }
 for (const i of ["consent", "consent2"]) $(i).onchange = () => consented(i);
+
+/* ------------------------------------------------------------ the page state */
+
+const clock = (seconds) =>
+  Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+
+// 1 = photos, 2 = record, 3 = correct, 4 = seal, 5 = done. Earlier steps get ticked.
+function setStep(n) {
+  for (const i of [1, 2, 3, 4]) {
+    const box = $("step" + i);
+    box.classList.toggle("done", i < n);
+    if (i === n) box.setAttribute("aria-current", "step");
+    else box.removeAttribute("aria-current");
+    $("step" + i + "n").textContent = i < n ? "\u2713" : String(i);
+  }
+}
+
+// Anything that would be lost if the page were closed or reloaded now.
+const inProgress = () => !sealed && !!(id || wav || recorder || photos.length);
+
+// The Clear button only shows when there is something to clear.
+const syncClear = () => ($("clear").hidden = !inProgress());
+
+// Losing an unsealed statement costs the whole recording, and tablets reload on
+// their own when the camera opens or memory runs low. Ask first.
+window.addEventListener("beforeunload", (event) => {
+  if (leaving || !inProgress()) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
+
+function reload() {
+  leaving = true;
+  location.reload();
+}
+
+/* ----------------------------------------------------------------- the tabs */
+
+// Giving a statement and reading old ones are different jobs, so they are
+// separate tabs. Switching never reloads, so a recording in progress is safe.
+function showTab(which) {
+  const reading = which === "sealed";
+  $("pane-new").hidden = reading;
+  $("pane-sealed").hidden = !reading;
+  $("progress").hidden = reading;
+  for (const [side, on] of [
+    ["tabnew", !reading],
+    ["tabsealed", reading],
+  ])
+    if (on) $(side).setAttribute("aria-current", "page");
+    else $(side).removeAttribute("aria-current");
+  if (reading) {
+    list();
+    window.scrollTo(0, 0);
+  }
+}
+
+$("tabnew").onclick = () => showTab("new");
+$("tabsealed").onclick = () => showTab("sealed");
+$("allsealed").onclick = () => showTab("sealed");
 async function toWav(blob) {
   const ctx = new AudioContext();
   let b;
@@ -84,6 +154,10 @@ async function use(blob) {
     url = URL.createObjectURL(wav);
     $("play1").src = $("play2").src = url;
     $("ready").hidden = false;
+    showRecord();
+    $("ready").scrollIntoView({ block: "nearest" });
+    keep();
+    syncClear();
   } catch (e) {
     fail(e.message);
   }
@@ -106,6 +180,8 @@ async function record(button, time, limit, done) {
   }
   const parts = [],
     name = button.textContent,
+    // Only the statement's own clock ticks on the Record section
+    statement = button.id === "rec",
     t0 = Date.now();
   recorder = new MediaRecorder(stream);
   recorder.ondataavailable = (e) => parts.push(e.data);
@@ -114,18 +190,34 @@ async function record(button, time, limit, done) {
     stream.getTracks().forEach((t) => t.stop());
     button.textContent = name;
     time.hidden = true;
+    time.classList.remove("near");
+    if (statement) $("s1").classList.remove("recording");
+    document.title = "Incident statements";
+    syncClear();
     const type = recorder.mimeType;
     recorder = null;
+    if (discarding) {
+      discarding = false; // cleared while recording: keep none of it
+      return;
+    }
     done(new Blob(parts, { type }));
   };
   recorder.start();
   button.textContent = "Stop recording";
-  time.textContent = "0:00";
+  if (statement) $("s1").classList.add("recording");
+  syncClear();
+  time.textContent = "0:00 / " + clock(limit);
   time.hidden = false;
+  // The clock says how much is left, and stays in the tab too: the screen may
+  // dim, or the user may switch away.
   timer = setInterval(() => {
-    const s = Math.floor((Date.now() - t0) / 1000);
-    time.textContent =
-      Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+    const s = Math.floor((Date.now() - t0) / 1000),
+      left = Math.max(0, limit - s);
+    time.textContent = clock(s) + " / " + clock(limit);
+    time.classList.toggle("near", left <= 30);
+    document.title =
+      (recorder ? "\u25cf " + clock(s) + " \u00b7 " : "") +
+      "Incident statements";
     if (s >= limit && recorder) recorder.stop();
   }, 250);
 }
@@ -153,6 +245,8 @@ $("file").onchange = () => {
 $("again").onclick = () => {
   $("ready").hidden = true;
   wav = null;
+  keep();
+  syncClear();
 };
 $("send").onclick = async () => {
   fail("");
@@ -162,10 +256,13 @@ $("send").onclick = async () => {
   try {
     const r = await transcribe(wav);
     id = r.id;
+    syncClear();
     $("text").value = r.text;
     $("notices").replaceChildren(...r.notices.map((n) => el("p", "note", n)));
     $("s1").hidden = true;
     $("s2").hidden = $("s3").hidden = false;
+    setStep(3);
+    keepSoon();
     $("s2").scrollIntoView();
     check();
   } catch (e) {
@@ -184,6 +281,16 @@ const numbered = () => {
   let n = 0;
   for (const p of photos) for (const m of p.marks) m.n = ++n;
 };
+// The photo comes first: until there is one, the record step is not offered.
+// A recording that already exists counts too, so that a reload never hides
+// work that was already done.
+function showRecord() {
+  if (id || sealed) return;
+  const ready = photos.length > 0 || !!wav || !!recorder;
+  $("s1").hidden = !ready;
+  $("photohint").hidden = photos.length > 0;
+  setStep(ready ? 2 : 1);
+}
 function showPhotos() {
   numbered();
   $("photos").replaceChildren(
@@ -215,6 +322,10 @@ function showPhotos() {
   );
   $("photos").hidden = !photos.length;
   $("snap").disabled = $("choose").disabled = sealing || photos.length >= 10;
+  showRecord();
+  $("needphoto").hidden = photos.length > 0;
+  ok();
+  syncClear();
 }
 // A rectangle on a canvas, wide enough to see on any picture
 function frame(c, b, n) {
@@ -332,6 +443,7 @@ $("whole").onclick = () => add({ x: 0, y: 0, width: 1, height: 1 });
 $("nremove").onclick = () => {
   photo.marks = photo.marks.filter((m) => m !== mark);
   changed();
+  keepPhotosSoon();
   choose(null);
 };
 // While a note is recorded or transcribed, nothing else can be done with the photo
@@ -351,7 +463,9 @@ $("nrec").onclick = async () => {
       if (m.url) URL.revokeObjectURL(m.url);
       Object.assign(m, { id: r.id, text: r.text, notices: r.notices });
       m.url = URL.createObjectURL(sound);
+      m.sound = sound;
       changed();
+      keepPhotos();
       if (r.notices.length) fail(r.notices.join(" "));
     } catch (e) {
       fail(e.message);
@@ -367,6 +481,7 @@ $("nrec").onclick = async () => {
 $("ntext").oninput = () => {
   mark.text = $("ntext").value;
   changed();
+  keepPhotosSoon();
   clearTimeout(checking);
   checking = setTimeout(checkNote, 400);
 };
@@ -385,12 +500,49 @@ $("editor").onclose = () => {
   photo = mark = null;
   $("notebox").hidden = true;
   showPhotos();
+  keepPhotos();
 };
 // Whoever changes something must compare it again
 function changed() {
   $("checked").checked = false;
   ok();
 }
+// A photo as a small preview, for the strip above the record button.
+async function thumbnail(blob) {
+  const image = await createImageBitmap(blob),
+    small = el("canvas"),
+    k = Math.min(1, 320 / Math.max(image.width, image.height));
+  small.width = Math.max(1, image.width * k);
+  small.height = Math.max(1, image.height * k);
+  small.getContext("2d").drawImage(image, 0, 0, small.width, small.height);
+  image.close();
+  return small;
+}
+
+// One photo, whatever it came from: a file on the tablet, or the camera just now.
+async function addPhotoBlob(blob) {
+  if (photos.length >= 10) {
+    fail("A statement can have 10 photos. The others were not added.");
+    return;
+  }
+  if (blob.size > 25e6) {
+    fail("A photo is larger than 25 MB. Use a smaller one.");
+    return;
+  }
+  if (!/^image\/(jpeg|png)$/.test(blob.type)) {
+    fail("A photo can't be read. Use a JPEG or PNG file.");
+    return;
+  }
+  try {
+    photos.push({ blob, small: await thumbnail(blob), marks: [] });
+  } catch (e) {
+    fail("A photo can't be read. Use a JPEG or PNG file.");
+    return;
+  }
+  showPhotos();
+  await keepPhotos();
+}
+
 async function addPhotos(input) {
   const files = [...input.files];
   fail("");
@@ -399,32 +551,267 @@ async function addPhotos(input) {
       fail("A statement can have 10 photos. The others were not added.");
       break;
     }
-    if (f.size > 25e6) {
-      fail("A photo is larger than 25 MB. Use a smaller one.");
-      continue;
-    }
     try {
       // Read it now: a phone may take the file away later
-      const blob = new Blob([await f.arrayBuffer()], { type: f.type });
-      if (!/^image\/(jpeg|png)$/.test(f.type)) throw Error();
-      const image = await createImageBitmap(blob),
-        small = el("canvas"),
-        k = Math.min(1, 320 / Math.max(image.width, image.height));
-      small.width = Math.max(1, image.width * k);
-      small.height = Math.max(1, image.height * k);
-      small.getContext("2d").drawImage(image, 0, 0, small.width, small.height);
-      image.close();
-      photos.push({ blob, small, marks: [] });
+      await addPhotoBlob(new Blob([await f.arrayBuffer()], { type: f.type }));
     } catch (e) {
       fail("A photo can't be read. Use a JPEG or PNG file.");
     }
   }
   input.value = "";
-  showPhotos();
 }
-$("snap").onclick = () => $("camera").click();
+/* -------------------------------------------------------------- the camera */
+
+let camstream;
+
+// "Take a photo" opens the camera in the page. A capture input only reaches the
+// camera app on a phone; on a laptop the browser ignores it and opens a file
+// dialog. This uses the camera itself, on both, without leaving the page.
+async function openCamera() {
+  fail("");
+  closeCamera();
+  camstream = await navigator.mediaDevices.getUserMedia({
+    video: {
+      facingMode: { ideal: "environment" },
+      width: { ideal: 1920 },
+      height: { ideal: 1080 },
+    },
+    audio: false,
+  });
+  $("camview").srcObject = camstream;
+  $("cam").hidden = false;
+  try {
+    await $("camview").play();
+  } catch (e) {
+    // Autoplay can be refused; the preview still shows the first frame.
+  }
+}
+
+function closeCamera() {
+  if (camstream) camstream.getTracks().forEach((t) => t.stop());
+  camstream = null;
+  $("camview").srcObject = null;
+  $("cam").hidden = true;
+}
+
+$("snap").onclick = async () => {
+  // No camera API, or it was refused: the file input still opens the camera app
+  // on most tablets, so fall back to it rather than doing nothing.
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    $("camera").click();
+    return;
+  }
+  try {
+    await openCamera();
+  } catch (e) {
+    closeCamera();
+    $("camera").click();
+  }
+};
+
+$("camoff").onclick = closeCamera;
+
+$("shoot").onclick = async () => {
+  const view = $("camview");
+  if (!view.videoWidth) {
+    fail("The camera is not ready yet. Try again in a moment.");
+    return;
+  }
+  const frame2 = document.createElement("canvas");
+  frame2.width = view.videoWidth;
+  frame2.height = view.videoHeight;
+  frame2.getContext("2d").drawImage(view, 0, 0, frame2.width, frame2.height);
+  const blob = await new Promise((resolve) =>
+    frame2.toBlob(resolve, "image/jpeg", 0.92),
+  );
+  closeCamera();
+  if (blob) await addPhotoBlob(blob);
+};
+
 $("choose").onclick = () => $("album").click();
 for (const i of ["camera", "album"]) $(i).onchange = () => addPhotos($(i));
+
+/* ------------------------------------------------------- keeping work safe */
+
+// A tablet reloads the page when the camera opens, and sometimes when memory
+// runs low. Losing the recording at that moment means starting over, so the
+// work in progress is kept on the tablet and picked up again after a reload.
+const DRAFTS = "drafts";
+
+function db() {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open("voice-note", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore(DRAFTS);
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+}
+
+async function shelf(mode, act) {
+  const d = await db();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = d.transaction(DRAFTS, mode),
+        req = act(tx.objectStore(DRAFTS));
+      tx.oncomplete = () => resolve(req ? req.result : undefined);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    d.close();
+  }
+}
+
+let keeping;
+const keepSoon = () => {
+  clearTimeout(keeping);
+  keeping = setTimeout(keep, 400);
+};
+let keepingPhotos;
+const keepPhotosSoon = () => {
+  clearTimeout(keepingPhotos);
+  keepingPhotos = setTimeout(keepPhotos, 600);
+};
+
+// The small part: words, names, ticks. Written on every change.
+async function keep() {
+  if (!("indexedDB" in window)) return;
+  if (!inProgress()) return drop();
+  const meta = {
+    at: Date.now(),
+    wav,
+    id,
+    text: $("text").value,
+    speaker: $("speaker").value,
+    reviewer: $("reviewer").value,
+    checked: $("checked").checked,
+    consent: $("consent").checked,
+    model: $("model").value,
+    photoCount: photos.length,
+  };
+  try {
+    await shelf("readwrite", (s) => s.put(meta, "current"));
+  } catch (e) {
+    // Nothing useful to do: the page still works, it just can't be reloaded.
+  }
+}
+
+// The big part: the photos and the notes on them. Written only when that list
+// changes, so that typing does not rewrite megabytes.
+async function keepPhotos() {
+  if (!("indexedDB" in window)) return;
+  const kept = photos.map((p) => ({
+    blob: p.blob,
+    marks: p.marks.map((m) => ({
+      box: m.box,
+      text: m.text,
+      id: m.id,
+      notices: m.notices,
+      sound: m.sound,
+    })),
+  }));
+  try {
+    await shelf("readwrite", (s) => s.put(kept, "photos"));
+  } catch (e) {
+    // Too big for what the browser will give us: keep the rest anyway.
+    try {
+      await shelf("readwrite", (s) => s.put([], "photos"));
+    } catch (e2) {}
+  }
+}
+
+async function drop() {
+  if (!("indexedDB" in window)) return;
+  try {
+    await shelf("readwrite", (s) => {
+      s.delete("current");
+      s.delete("photos");
+    });
+  } catch (e) {}
+}
+
+// Put back what was on the page before the reload.
+async function restore() {
+  if (!("indexedDB" in window)) return;
+  let d;
+  try {
+    d = await shelf("readonly", (s) => s.get("current"));
+  } catch (e) {
+    return;
+  }
+  if (!d) return;
+  // The server deletes recordings that were never sealed after 7 days.
+  if (Date.now() - (d.at || 0) > 7 * 24 * 3600 * 1000) return drop();
+
+  $("consent").checked = !!d.consent;
+  consented("consent");
+  $("speaker").value = d.speaker || "";
+  $("reviewer").value = d.reviewer || "";
+  $("checked").checked = !!d.checked;
+  if (d.model && [...$("model").options].some((o) => o.value === d.model))
+    $("model").value = d.model;
+
+  let kept = [];
+  try {
+    const stored = await shelf("readonly", (s) => s.get("photos"));
+    if (Array.isArray(stored)) kept = stored;
+  } catch (e) {}
+  for (const k of kept) {
+    try {
+      const marks = (k.marks || []).map((m) => ({
+        box: m.box,
+        text: m.text || "",
+        id: m.id,
+        notices: m.notices || [],
+        sound: m.sound,
+        url: m.sound ? URL.createObjectURL(m.sound) : "",
+      }));
+      photos.push({ blob: k.blob, small: await thumbnail(k.blob), marks });
+    } catch (e) {
+      // A photo that can't be drawn again is dropped rather than left broken.
+    }
+  }
+  showPhotos();
+
+  if (d.wav instanceof Blob) {
+    wav = d.wav;
+    url = URL.createObjectURL(wav);
+    $("play1").src = $("play2").src = url;
+    $("ready").hidden = false;
+  }
+  showRecord();
+
+  if (d.id) {
+    id = d.id;
+    $("text").value = d.text || "";
+    $("s1").hidden = true;
+    $("s2").hidden = $("s3").hidden = false;
+    setStep(3);
+    check();
+  } else if (wav || photos.length) setStep(2);
+
+  ok();
+  if (wav || photos.length || d.id) {
+    let said =
+      "Picked up where you left off. What you had at " +
+      new Date(d.at).toLocaleTimeString() +
+      " is still here.";
+    const short = (d.photoCount || 0) - photos.length;
+    if (short > 0)
+      said += " " + short + " photo(s) were too big to keep. Add them again.";
+    $("restored").textContent = said;
+    $("restored").hidden = false;
+  }
+}
+
+// The last moment before a reload takes the page away.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    keep();
+    closeCamera();
+  }
+});
+window.addEventListener("pagehide", () => keep());
 let until = 0;
 function hear(a, t) {
   a.currentTime = Math.max(0, t[0] / 1000 - 0.7);
@@ -482,28 +869,56 @@ async function check() {
   const r = await highlight($("text").value, id, $("marked"), $("play2"));
   if (!r) return;
   $("tap").hidden = !r.flags.some((f) => f[3]);
-  $("draft").replaceChildren();
-  for (const { name: k, sentences: v } of r.draft) {
-    $("draft").append(el("h3", "", k));
-    if (v.length) v.forEach((s) => $("draft").append(el("p", "q", s)));
-    else $("draft").append(el("p", "none", "Nothing suggested"));
+  // The ICAM draft sorts the speaker's own words by keyword. When no keyword
+  // matched at all, say that once: four "Nothing suggested" blocks read like a
+  // placeholder, not like the reason.
+  const target = $("draft");
+  const named = r.draft.filter((g) => g.name !== "Not grouped");
+  const rest = r.draft.find((g) => g.name === "Not grouped");
+  target.replaceChildren();
+  if (named.some((g) => g.sentences.length)) {
+    for (const { name: k, sentences: v } of named) {
+      target.append(el("h3", "", k));
+      if (v.length) v.forEach((s) => target.append(el("p", "q", s)));
+      else target.append(el("p", "none", "Nothing suggested"));
+    }
+  } else {
+    target.append(
+      el(
+        "p",
+        "soft",
+        "None of the ICAM words were found in this statement, so nothing was sorted. The investigator decides where it belongs.",
+      ),
+    );
+  }
+  if (rest && rest.sentences.length) {
+    target.append(el("h3", "", rest.name));
+    rest.sentences.forEach((s) => target.append(el("p", "q", s)));
   }
 }
 $("text").oninput = () => {
   $("checked").checked = false;
   ok();
+  keepSoon();
   clearTimeout(checking);
   checking = setTimeout(check, 400);
 };
 const ok = () =>
   ($("seal").disabled = !(
     !sealing &&
+    photos.length > 0 &&
     $("checked").checked &&
     $("text").value.trim() &&
     $("speaker").value.trim() &&
     $("reviewer").value.trim()
   ));
-for (const i of ["speaker", "reviewer", "checked"]) $(i).oninput = ok;
+// Typing a name means the user has moved on to the seal step.
+for (const i of ["speaker", "reviewer", "checked"])
+  $(i).oninput = () => {
+    setStep(4);
+    ok();
+    keepSoon();
+  };
 $("seal").onclick = async () => {
   fail("");
   const body = JSON.stringify({
@@ -535,12 +950,16 @@ $("seal").onclick = async () => {
       headers: H,
       body,
     });
+    sealed = true;
+    drop();
+    syncClear();
     $("s0").hidden = true;
     $("s2").hidden = $("s3").hidden = true;
     $("s4").hidden = false;
     $("done").textContent = "Saved as " + r.id;
     $("hash").textContent = "Seal: " + r.hash;
     $("open").href = "report/" + r.id;
+    setStep(5);
     $("s4").scrollIntoView();
     list();
   } catch (e) {
@@ -557,10 +976,62 @@ function busy(on) {
   showPhotos();
   ok();
 }
-$("next").onclick = () => location.reload();
-$("drop").onclick = () => {
-  if (confirm("Discard the photos, the recordings and the text?")) location.reload();
-};
+/* ------------------------------------------------------------------ clearing */
+
+// Wipe the statement being worked on: photos, their notes, the recording, the
+// words and the names. What was already sealed is on the server and is not
+// touched.
+async function clearAll() {
+  fail("");
+  if ($("editor").open) $("editor").close();
+  closeCamera();
+  if (recorder) {
+    discarding = true; // stop, and keep none of the audio
+    recorder.stop();
+  }
+  clearTimeout(checking);
+  if (url) URL.revokeObjectURL(url);
+  url = null;
+  wav = null;
+  id = null;
+  for (const p of photos)
+    for (const m of p.marks) if (m.url) URL.revokeObjectURL(m.url);
+  photos.length = 0;
+  for (const i of ["text", "speaker", "reviewer"]) $(i).value = "";
+  for (const i of ["checked", "consent", "consent2"]) $(i).checked = false;
+  $("notices").replaceChildren();
+  $("marked").replaceChildren();
+  $("draft").replaceChildren();
+  $("ready").hidden = true;
+  $("restored").hidden = true;
+  $("rec").textContent = "Start recording";
+  $("time").hidden = true;
+  $("time").classList.remove("near");
+  $("s1").classList.remove("recording");
+  document.title = "Incident statements";
+  $("s0").hidden = false;
+  $("s2").hidden = $("s3").hidden = $("s4").hidden = true;
+  consented("consent");
+  showPhotos(); // hides the record step again and puts the photo hint back
+  setStep(1);
+  window.scrollTo(0, 0);
+  await drop();
+  syncClear();
+}
+
+function askClear() {
+  if (
+    confirm(
+      "Clear this statement? The photos, their notes, the recording and the text will be gone.",
+    )
+  )
+    clearAll();
+}
+
+// "Start over" and the Clear button do the same thing.
+$("clear").onclick = askClear;
+$("drop").onclick = askClear;
+$("next").onclick = reload;
 async function setup() {
   try {
     const r = await api("api/setup");
@@ -589,6 +1060,7 @@ $("model").onchange = () => {
   try {
     localStorage.setItem("model", $("model").value);
   } catch (e) {}
+  keepSoon();
 };
 async function list() {
   try {
@@ -610,6 +1082,10 @@ async function list() {
           new Date(r.checked_at).toLocaleString() +
           "."
         : "";
+    $("count").textContent = r.statements.length
+      ? String(r.statements.length)
+      : "";
+    $("count").hidden = !r.statements.length;
     $("list").replaceChildren(
       ...r.statements.map((x) => {
         const li = el("li"),
@@ -639,5 +1115,16 @@ async function list() {
     fail(e.message);
   }
 }
-setup();
-list();
+setStep(1);
+(async () => {
+  await setup();
+  try {
+    await restore();
+  } catch (e) {
+    // A draft that can't be read must never stop the page from working.
+    await drop();
+  }
+  await list();
+  // /#sealed comes from the Sealed link on the search page.
+  if (location.hash === "#sealed") showTab("sealed");
+})();
