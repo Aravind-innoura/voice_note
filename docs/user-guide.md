@@ -8,7 +8,8 @@ The people and the incident in the pictures are invented.
 **Contents:** [The short version](#the-short-version) ·
 [First time on a tablet](#first-time-on-a-tablet) · [1. Add photos](#1-add-photos) ·
 [2. Record](#2-record) · [3. Correct the text](#3-correct-the-text) ·
-[4. Sign and seal](#4-sign-and-seal) · [5. Read a report](#5-read-a-report) · [If something goes wrong](#if-something-goes-wrong) ·
+[4. Sign and seal](#4-sign-and-seal) · [5. Read a report](#5-read-a-report) ·
+[6. Search](#6-search) · [If something goes wrong](#if-something-goes-wrong) ·
 [Looking after the box](#looking-after-the-box)
 
 ## The short version
@@ -135,6 +136,29 @@ Sealed statements are listed at the bottom of the first page. Tap a name to open
 If it says **Evidence check failed**, don't use the statement and don't try to repair
 anything. Tell the person who runs the system.
 
+## 6. Search
+
+![Search results with the passage, the recording and the photos](images/search.png)
+
+Tap **Search statements and photos** on the first page.
+
+- **Describe what happened** in your own words, such as "man fell from a ladder". It
+  finds statements that mean the same, and photos that show it.
+- **Enter a tag**, such as GD-207, to find the statements that mention it.
+- **Search with a photo** to find photos that look like it. Under a photo that was found,
+  **Find photos like this one** does the same.
+- In Hindi or Arabic, use words that were really said. Photo search works best in
+  English.
+
+Press play to hear the recording from the passage that was found. The words are always
+those of the sealed statement.
+
+**Results are suggestions.** The first one is the closest, not always the right one, and
+search can't tell "there was a gas leak" from "there was no gas leak". Open the statement
+before you use it. If nothing is found, that does not prove that it never happened.
+
+A new statement can be found after about a minute.
+
 ## If something goes wrong
 
 | You see | What to do |
@@ -149,6 +173,7 @@ anything. Tell the person who runs the system.
 | The model got stuck on this recording | Record it again in shorter parts |
 | The server did not answer | Keep the page open. Check the tablet's Wi-Fi, wait a minute and press the button again |
 | Something failed on the server | Keep the page open and press the button again. If it fails twice, tell the person who runs the system |
+| Statements are still being added to the search | Try again later. After an update with many photos this can take an hour |
 | Demo mode | The text is a fixed example. Don't use it for real statements |
 
 The first transcription after a quiet time is slower, because the model has to load.
@@ -196,7 +221,7 @@ If the check fails, copy the whole folder somewhere safe before you do anything 
 ### Back up
 
 Copy all of `/var/lib/voice-note/statements` to an encrypted place. It holds voices,
-photos and names, and also the access code. The models don't need a backup.
+photos and names, and also the access code. The models and the folder `search-1` don't need a backup.
 
 ### Change settings
 
@@ -219,11 +244,17 @@ place: jack house 2
 From the repository, with every model you want named:
 
 ```sh
-sudo packaging/install.sh nano hindi
+sudo packaging/install.sh nano hindi search
 ```
 
 The tablets then ask which language is spoken. Test with recordings of your own workers
 first: accuracy on real Hindi and Arabic speech has not been measured.
+
+### Add search to an older installation
+
+Build and install again: `sudo packaging/install.sh nano search`. Past statements are
+added by themselves. Their recordings play from the start, because the time of each word
+is only kept since this version.
 
 ### Delete old statements
 

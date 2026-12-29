@@ -278,3 +278,20 @@ a:has(> img) {
     height: 80mm;
   }
 }
+input[type="date"],
+input[type="file"] {
+  font: inherit;
+  padding: 10px;
+  max-width: 100%;
+  min-height: 52px;
+  border: 1px solid #84918a;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+}
+img.found {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  border-radius: 8px;
+}

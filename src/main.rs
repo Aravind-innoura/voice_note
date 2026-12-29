@@ -2,24 +2,30 @@
 
 mod audio;
 mod engine;
+#[cfg(feature = "search")]
+mod index;
 mod models;
 mod notify;
+mod pages;
+mod process;
+mod search;
 mod server;
 mod store;
 mod text;
 mod worker;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use engine::Engine;
 use models::Model;
+use search::Search;
 use server::{Access, App};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use store::{random_hex, Statement, Store};
+use store::{Statement, Store, random_hex};
 use text::Flagger;
 
 #[derive(Parser)]
@@ -33,10 +39,10 @@ struct Cli {
 enum Command {
     /// Start the server
     Serve(Serve),
-    /// Download speech models: nano, accurate, hindi
+    /// Download models: nano, accurate and hindi for speech, and search
     Download {
-        #[arg(required = true, value_parser = known_model)]
-        names: Vec<&'static Model>,
+        #[arg(required = true, value_parser = ["nano", "accurate", "hindi", "search"])]
+        names: Vec<String>,
         #[arg(long, default_value = "models", env = "VOICE_NOTE_MODELS")]
         models: PathBuf,
     },
@@ -64,6 +70,15 @@ enum Command {
     },
     /// Show the access code for tablets
     Code(DataArgs),
+    /// The search process, started by the server
+    #[cfg(feature = "search")]
+    #[command(hide = true)]
+    Index {
+        #[arg(long)]
+        models: PathBuf,
+        #[arg(long)]
+        folder: PathBuf,
+    },
     /// The speech engine's own process, started by the server
     #[command(hide = true)]
     Worker {
@@ -177,11 +192,11 @@ impl SpeechArgs {
 fn metrics(store: &Store, flagger: &Flagger) -> serde_json::Value {
     let mut groups: BTreeMap<String, Vec<Statement>> = BTreeMap::new();
     for entry in store.sealed() {
-        if let Ok(s) = store.load(&entry.id) {
-            if s.record.model != models::DEMO.id {
-                let name = format!("{} ({})", s.record.model, s.record.language);
-                groups.entry(name).or_default().push(s);
-            }
+        if let Ok(s) = store.load(&entry.id)
+            && s.record.model != models::DEMO.id
+        {
+            let name = format!("{} ({})", s.record.model, s.record.language);
+            groups.entry(name).or_default().push(s);
         }
     }
     let measured: BTreeMap<String, text::Metrics> = groups
@@ -198,9 +213,15 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Serve(args) => serve(args),
         Command::Download { names, models } => {
-            models::SPEECH_DETECTOR.download(&models)?;
-            for model in names.iter().filter(|m| m.id != models::DEMO.id) {
-                model.file.download(&models)?;
+            for name in &names {
+                if let Some(model) = models::find(name) {
+                    models::SPEECH_DETECTOR.download(&models)?;
+                    model.file.download(&models)?;
+                } else {
+                    for file in &models::SEARCH {
+                        file.download(&models)?;
+                    }
+                }
             }
             println!("Ready in {}", models.display());
             Ok(())
@@ -230,6 +251,8 @@ fn main() -> Result<()> {
             println!("{}", access(&a.data)?.code);
             Ok(())
         }
+        #[cfg(feature = "search")]
+        Command::Index { models, folder } => index::run(&models, &folder),
         Command::Worker {
             models,
             model,
@@ -304,7 +327,13 @@ fn serve(args: Serve) -> Result<()> {
         );
     }
     let language = args.speech.language()?;
+    let idle = args.speech.idle_minutes;
     let app = Arc::new(App::new(
+        Search::new(
+            args.speech.models.clone(),
+            &args.data.data,
+            (idle > 0).then(|| Duration::from_secs(idle * 60)),
+        ),
         args.speech.engine(),
         Store::open(&args.data.data)?,
         Flagger::new(args.terms.as_deref())?,
@@ -320,16 +349,23 @@ fn serve(args: Serve) -> Result<()> {
     let listener = std::net::TcpListener::bind(args.listen)
         .with_context(|| format!("can't use {}", args.listen))?;
     listener.set_nonblocking(true)?;
+    let index = app.clone();
+    std::thread::spawn(move || index.search.keep_up(&index.store));
     let days = args.retention_days;
     let checks = app.clone();
-    std::thread::spawn(move || loop {
-        match checks.store.purge(days) {
-            Ok(0) => {}
-            Ok(n) => println!("Deleted the content of {n} statements after {days:?} days"),
-            Err(e) => eprintln!("Can't delete old statements: {e:#}"),
+    std::thread::spawn(move || {
+        loop {
+            match checks.store.purge(days) {
+                Ok(0) => {}
+                Ok(n) => {
+                    println!("Deleted the content of {n} statements after {days:?} days");
+                    checks.search.wake();
+                }
+                Err(e) => eprintln!("Can't delete old statements: {e:#}"),
+            }
+            checks.check_all();
+            std::thread::sleep(Duration::from_secs(24 * 3600));
         }
-        checks.check_all();
-        std::thread::sleep(Duration::from_secs(24 * 3600));
     });
     tokio::runtime::Runtime::new()?.block_on(run(app, listener, args.cert.zip(args.key)))
 }
@@ -379,7 +415,7 @@ async fn run(
 async fn stop_on_signal(handle: axum_server::Handle) {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         let mut term = signal(SignalKind::terminate()).expect("signals work");
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install or update the voice-note service. Run as root from the repository, after
 #   cargo build --release
-# Usage: packaging/install.sh [model...]     (default: nano)
+# Usage: packaging/install.sh [model...]     (default: nano search)
 set -eu
 
 [ "$(id -u)" = 0 ] || { echo "Run this as root." >&2; exit 1; }
@@ -32,10 +32,15 @@ if [ ! -e /etc/voice-note/key.pem ]; then
 fi
 
 # Rename into place, so that a running server is not disturbed
+library=$(dirname "$binary")/libzvec_c_api.so
+if [ -e "$library" ]; then
+    install -m 0755 "$library" /usr/local/lib/libzvec_c_api.so.new
+    mv -f /usr/local/lib/libzvec_c_api.so.new /usr/local/lib/libzvec_c_api.so
+fi
 install -m 0755 "$binary" /usr/local/bin/voice-note.new
 mv -f /usr/local/bin/voice-note.new /usr/local/bin/voice-note
 
-[ $# -gt 0 ] || set -- nano
+[ $# -gt 0 ] || set -- nano search
 runuser -u voice-note -- /usr/local/bin/voice-note download "$@" --models /var/lib/voice-note/models
 
 install -m 0644 packaging/voice-note.service /etc/systemd/system/voice-note.service

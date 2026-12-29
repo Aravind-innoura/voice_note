@@ -1,6 +1,6 @@
 //! Runs the real program with the demo engine, over HTTP.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -170,9 +170,11 @@ fn records_corrects_and_seals() {
     // Someone edits the text on disk
     std::fs::write(s.data.path().join(id).join("corrected.txt"), "It was safe.").unwrap();
     let (_, report) = s.get(&format!("/report/{id}"));
-    assert!(String::from_utf8(report)
-        .unwrap()
-        .contains("Evidence check failed"));
+    assert!(
+        String::from_utf8(report)
+            .unwrap()
+            .contains("Evidence check failed")
+    );
     assert_eq!(
         s.post("/api/verify", b"").1["problems"]
             .as_array()
@@ -284,10 +286,12 @@ fn speaks_openai() {
     let good = json!({ "model": "demo", "messages": [{ "role": "user", "content": [part] }] });
     let (status, r) = ask(good.clone());
     assert_eq!(status, 200, "{r}");
-    assert!(r["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap()
-        .contains("V-203"));
+    assert!(
+        r["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("V-203")
+    );
     let mut streaming = good;
     streaming["stream"] = json!(true);
     for bad in [

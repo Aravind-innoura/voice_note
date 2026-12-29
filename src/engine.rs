@@ -3,15 +3,13 @@
 
 use crate::audio::UserError;
 use crate::models::Model;
-use crate::worker::{Request, Response, Transcript, MARK};
-use anyhow::{anyhow, bail, Context, Result};
-use std::io::{BufRead, BufReader, Write};
+use crate::process::{Lost, Process};
+use crate::worker::{Request, Response, Transcript};
+use anyhow::{Result, anyhow, bail};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub struct Config {
     pub models: PathBuf,
@@ -41,15 +39,7 @@ impl Default for Config {
 
 struct Worker {
     model: &'static str,
-    child: Child,
-    lines: Receiver<Response>,
-    used: Instant,
-}
-
-/// How a worker let us down.
-enum Lost {
-    Crashed(String),
-    TooSlow(Duration),
+    process: Process<Response>,
 }
 
 pub struct Engine {
@@ -111,9 +101,8 @@ impl Engine {
                 }
             };
             let mut worker = worker;
-            match worker.ask(&request, limit) {
+            match worker.process.ask(&request, limit) {
                 Ok(response) => {
-                    worker.used = Instant::now();
                     *slot = Some(worker);
                     return match response {
                         Response::Done(t) => Ok(t),
@@ -140,103 +129,26 @@ impl Engine {
     }
 
     fn start(&self, model: &'static Model) -> Result<Worker> {
-        // Still right after an update replaced the program's file
-        #[cfg(target_os = "linux")]
-        let program = PathBuf::from("/proc/self/exe");
-        #[cfg(not(target_os = "linux"))]
-        let program = std::env::current_exe()?;
-        self.start_program(&program, model)
-    }
-
-    fn start_program(&self, program: &Path, model: &'static Model) -> Result<Worker> {
-        let mut child = Command::new(program)
-            .arg("worker")
-            .arg("--models")
-            .arg(&self.config.models)
-            .args([
-                "--model",
-                model.id,
-                "--threads",
-                &self.config.threads.to_string(),
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .context("can't start the speech engine")?;
-        let stdout = child
-            .stdout
-            .take()
-            .context("no output from the speech engine")?;
-        let (send, lines) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut out = BufReader::new(stdout);
-            let mut line = Vec::new();
-            while out.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-                if let Some(json) = line.strip_prefix(MARK.as_bytes()) {
-                    match serde_json::from_slice(json) {
-                        Ok(response) => {
-                            if send.send(response).is_err() {
-                                return;
-                            }
-                        }
-                        Err(_) => return,
-                    }
-                }
-                line.clear();
-            }
-        });
-        let mut worker = Worker {
-            model: model.id,
-            child,
-            lines,
-            used: Instant::now(),
-        };
-        match worker.wait(self.config.load_timeout) {
-            Ok(Response::Ready) => Ok(worker),
+        let threads = self.config.threads.to_string();
+        let mut process = Process::start(&[
+            "worker".as_ref(),
+            "--models".as_ref(),
+            self.config.models.as_ref(),
+            "--model".as_ref(),
+            model.id.as_ref(),
+            "--threads".as_ref(),
+            threads.as_ref(),
+        ])?;
+        match process.wait(self.config.load_timeout) {
+            Ok(Response::Ready) => Ok(Worker {
+                model: model.id,
+                process,
+            }),
             Ok(Response::Failed(message)) => bail!(message),
             Ok(_) => bail!("the speech engine is confused"),
             Err(Lost::TooSlow(t)) => bail!("the model did not load in {} s", t.as_secs()),
             Err(Lost::Crashed(how)) => bail!("the speech engine stopped while loading ({how})"),
         }
-    }
-}
-
-impl Worker {
-    fn ask(&mut self, request: &Request, limit: Duration) -> Result<Response, Lost> {
-        let line = serde_json::to_string(request).expect("plain data");
-        let sent = self
-            .child
-            .stdin
-            .as_mut()
-            .is_some_and(|i| writeln!(i, "{line}").is_ok());
-        if !sent {
-            return Err(Lost::Crashed(self.how_it_ended()));
-        }
-        self.wait(limit)
-    }
-
-    fn wait(&mut self, limit: Duration) -> Result<Response, Lost> {
-        self.lines.recv_timeout(limit).map_err(|e| match e {
-            RecvTimeoutError::Timeout => Lost::TooSlow(limit),
-            RecvTimeoutError::Disconnected => Lost::Crashed(self.how_it_ended()),
-        })
-    }
-
-    fn how_it_ended(&mut self) -> String {
-        for _ in 0..20 {
-            if let Ok(Some(status)) = self.child.try_wait() {
-                return status.to_string();
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        "it closed its output".into()
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -247,11 +159,12 @@ fn stop_when_idle(engine: &Weak<Engine>, idle: Duration) {
             return;
         };
         // A busy engine holds the lock, and is not idle
-        let slot = engine.slot.try_lock();
-        if let Ok(mut slot) = slot {
-            if slot.as_ref().is_some_and(|w| w.used.elapsed() > idle) {
-                *slot = None;
-            }
+        if let Ok(mut slot) = engine.slot.try_lock()
+            && slot
+                .as_ref()
+                .is_some_and(|w| w.process.used.elapsed() > idle)
+        {
+            *slot = None;
         }
     }
 }

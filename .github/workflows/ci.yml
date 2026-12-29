@@ -22,7 +22,7 @@ jobs:
       - run: cargo test --locked --no-default-features
       - run: sh -n packaging/install.sh
 
-  # The real engine, on real speech
+  # The real speech engine and search, with the real models
   speech:
     runs-on: ubuntu-24.04
     steps:
@@ -33,8 +33,10 @@ jobs:
         with:
           path: models
           key: models-${{ hashFiles('src/models.rs') }}
-      - run: target/release/voice-note download nano
+      - run: target/release/voice-note download nano search
       - run: tests/speech.sh target/release/voice-note
+      - run: tests/search.py target/release/voice-note
+      - run: cargo test --locked --release index
 
   proof:
     runs-on: ubuntu-24.04

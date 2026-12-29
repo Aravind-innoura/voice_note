@@ -161,7 +161,7 @@ impl Flagger {
                 let mut hit = spans
                     .iter()
                     .enumerate()
-                    .filter(|(_, &(a, b))| a < f.end && b > f.start)
+                    .filter(|(_, (a, b))| *a < f.end && *b > f.start)
                     .filter_map(|(j, _)| time_of.get(&j));
                 let first = hit.next()?;
                 Some((first.start_ms, hit.next_back().unwrap_or(first).end_ms))
@@ -393,6 +393,31 @@ pub fn icam_draft(text: &str) -> Vec<Group> {
     out
 }
 
+/// Split a statement into passages of a few sentences for search: byte spans of about
+/// 35 words at most, unless one sentence is longer. Short enough to start the
+/// recording near the words that were found.
+pub fn passages(text: &str) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut words = 0;
+    let mut at = 0;
+    for s in sentences(text) {
+        let start = at + text[at..].find(&s).expect("sentences come from the text");
+        at = start + s.len();
+        let n = s.split_whitespace().count();
+        match out.last_mut() {
+            Some(last) if words + n <= 35 => {
+                last.1 = at;
+                words += n;
+            }
+            _ => {
+                out.push((start, at));
+                words = n;
+            }
+        }
+    }
+    out
+}
+
 fn sentences(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut now = String::new();
@@ -434,6 +459,18 @@ mod tests {
             end_ms,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn passages_cover_every_sentence() {
+        let one = "It fell. ".repeat(50);
+        let text = format!("  {one}\nगिर गया। {}", "word ".repeat(100));
+        let p = passages(&text);
+        assert_eq!(p.len(), 4, "{p:?}");
+        let joined: String = p.iter().map(|&(a, b)| &text[a..b]).collect();
+        let bare = |s: &str| s.split_whitespace().collect::<String>();
+        assert_eq!(bare(&joined), bare(&text));
+        assert!(passages(" ").is_empty());
     }
 
     #[test]
@@ -552,9 +589,11 @@ mod tests {
                 "{s} is missing"
             );
         }
-        assert!(draft[0]
-            .sentences
-            .contains(&"The sling was not inspected before the lift.".into()));
+        assert!(
+            draft[0]
+                .sentences
+                .contains(&"The sling was not inspected before the lift.".into())
+        );
         assert_eq!(
             sentences("It was 3.5 m. गिर गया। हाँ"),
             ["It was 3.5 m.", "गिर गया।", "हाँ"]

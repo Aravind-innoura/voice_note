@@ -5,14 +5,11 @@
 //! starts another one. It exits by itself when the server goes away.
 
 use crate::audio::UserError;
+use crate::process::{answer, requests};
 use crate::text::Word;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-
-/// Marks the worker's answers, so that anything native code prints is ignored.
-pub const MARK: &str = "VOICE-NOTE ";
 
 pub const DEMO_TEXT: &str = "At about 14:20 I was on the pipe deck with two other men. \
     The crane was lifting a bundle of drill pipe near V-203. \
@@ -48,26 +45,8 @@ trait Engine {
     fn transcribe(&mut self, path: &Path, language: &str) -> Result<Transcript>;
 }
 
-fn answer(response: &Response) {
-    let line = serde_json::to_string(response).expect("plain data");
-    // Start on a new line in case native code left one unfinished
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "\n{MARK}{line}");
-    let _ = out.flush();
-}
-
 pub fn run(models: &Path, model: &str, threads: u16) -> Result<()> {
-    be_nice();
-    let (send, requests) = std::sync::mpsc::channel();
-    // Reading on its own thread, so the worker ends with the server even while busy
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-            if send.send(line).is_err() {
-                return;
-            }
-        }
-        std::process::exit(0);
-    });
+    let requests = requests();
     let mut engine = match load(models, model, threads) {
         Ok(engine) => engine,
         Err(e) => {
@@ -87,18 +66,6 @@ pub fn run(models: &Path, model: &str, threads: u16) -> Result<()> {
         });
     }
     Ok(())
-}
-
-/// Camera analytics come first: run at low priority, and if the machine runs out of
-/// memory let the system end this process rather than any other.
-fn be_nice() {
-    #[cfg(unix)]
-    // SAFETY: no memory is involved.
-    unsafe {
-        libc::nice(15);
-    }
-    #[cfg(target_os = "linux")]
-    let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
 }
 
 fn load(models: &Path, model: &str, threads: u16) -> Result<Box<dyn Engine>> {
@@ -140,9 +107,9 @@ impl Engine for Demo {
 #[cfg(feature = "speech")]
 mod speech {
     use super::{Engine, Transcript};
-    use crate::audio::{read_wav, user, RATE};
-    use crate::models::{find, SPEECH_DETECTOR};
-    use crate::text::{repeats, Word};
+    use crate::audio::{RATE, read_wav, user};
+    use crate::models::{SPEECH_DETECTOR, find};
+    use crate::text::{Word, repeats};
     use anyhow::{Context, Result};
     use std::path::Path;
     use transcribe_cpp::{

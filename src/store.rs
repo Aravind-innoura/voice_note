@@ -4,14 +4,14 @@
 //! never holds the words or the voice, so their content can be deleted after the
 //! retention period while the chain still verifies.
 
-use crate::audio::{user, UserError};
+use crate::audio::{UserError, user};
 use crate::models::hex;
-use crate::text::{icam_draft, Group, Word};
+use crate::text::{Group, Word, icam_draft};
 use crate::worker::Transcript;
 use anyhow::{Context, Result};
 use chrono::{Days, Local, NaiveDate, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -55,6 +55,9 @@ pub struct Record {
     pub recording_consent: bool,
     pub notices: Vec<String>,
     pub icam_draft: Vec<Group>,
+    /// The machine's words with their times, to find a passage in the recording.
+    #[serde(default)]
+    pub words: Vec<Word>,
 }
 
 pub struct Statement {
@@ -378,6 +381,7 @@ impl Store {
             recording_consent: true,
             notices: draft.notices,
             icam_draft: icam_draft(corrected),
+            words: draft.words,
         };
         write_safely(&folder.join("corrected.txt"), corrected.as_bytes())?;
         write_safely(

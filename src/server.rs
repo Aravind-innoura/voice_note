@@ -1,22 +1,23 @@
 //! The web server: the tablet page, its API, and an OpenAI-compatible endpoint.
 
-use crate::audio::{check_wav, user, UserError, MAX_SECONDS, RATE};
+use crate::audio::{MAX_SECONDS, RATE, UserError, check_wav, user};
 use crate::engine::Engine;
 use crate::models::{self, Model};
-use crate::store::{random_hex, Entry, Statement, Store};
-use crate::text::{icam_draft, Flagger};
+use crate::search::Search;
+use crate::store::{Entry, Statement, Store, random_hex};
+use crate::text::{Flagger, icam_draft};
 use anyhow::Context as _;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::prelude::{Engine as _, BASE64_STANDARD};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use chrono::Utc;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -24,7 +25,7 @@ use std::time::Duration;
 const MAX_BODY: usize = (MAX_SECONDS + 5) * RATE * 2 * 3 / 2;
 
 /// The page checks the same limit first, to give a better message.
-const MAX_PHOTO: usize = 25_000_000;
+pub const MAX_PHOTO: usize = 25_000_000;
 
 /// The access code for tablets, and the session it opens.
 pub struct Access {
@@ -40,6 +41,7 @@ struct LastCheck {
 }
 
 pub struct App {
+    pub search: Search,
     pub engine: Arc<Engine>,
     pub store: Store,
     pub flagger: Flagger,
@@ -81,8 +83,7 @@ impl Fail {
             Self::Status(status, message) => (status, message.into()),
             Self::Server(e) => {
                 eprintln!("Error: {e:#}");
-                let message =
-                    "Something failed on the server. Nothing you recorded on this tablet \
+                let message = "Something failed on the server. Nothing you recorded on this tablet \
                                is lost: try again.";
                 (StatusCode::INTERNAL_SERVER_ERROR, message.into())
             }
@@ -107,7 +108,9 @@ async fn blocking<T: Send + 'static>(
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
+        search: Search,
         engine: Arc<Engine>,
         store: Store,
         flagger: Flagger,
@@ -118,6 +121,7 @@ impl App {
     ) -> Self {
         let last_check = Mutex::default();
         Self {
+            search,
             engine,
             store,
             flagger,
@@ -169,8 +173,11 @@ impl App {
 }
 
 pub fn router(app: Arc<App>) -> Router {
+    let search = crate::pages::service(app.clone());
     Router::new()
         .route("/", get(page))
+        .route_service("/search", search.clone())
+        .route_service("/search/photo", search)
         .route(
             "/app.js",
             get(|| async { script(include_str!("../web/app.js")) }),
@@ -254,6 +261,7 @@ async fn guard(State(app): Shared, request: Request, next: Next) -> Response {
     }
     // Another site can't send either of these without asking first, which fails
     let own = headers.contains_key("x-statement")
+        || text(HeaderName::from_static("sec-fetch-site")) == "same-origin"
         || (request.uri().path().starts_with("/v1/")
             && text(header::CONTENT_TYPE).starts_with("application/json"));
     if request.method() != "GET" && !own {
@@ -321,7 +329,10 @@ async fn login(State(app): Shared, body: Bytes) -> Result<Response, Fail> {
 
 /// For monitoring. Says nothing about the statements.
 async fn health(State(app): Shared) -> Json<Value> {
-    Json(json!({ "ok": true, "speech_engine_failures": app.engine.failures() }))
+    Json(
+        json!({ "ok": true, "speech_engine_failures": app.engine.failures(),
+        "search_failures": app.search.failures() }),
+    )
 }
 
 async fn setup(State(app): Shared) -> Json<Value> {
@@ -443,6 +454,7 @@ async fn seal(
     let (text, speaker, reviewer) = (text.to_string(), speaker.to_string(), reviewer.to_string());
     blocking(move || {
         let hash = app.store.seal(&id, &text, &speaker, &reviewer, s.photos)?;
+        app.search.wake();
         Ok(Json(json!({ "id": id, "hash": hash })))
     })
     .await
@@ -698,6 +710,9 @@ async fn audio(
 async fn v1_models(State(app): Shared) -> Json<Value> {
     let mut ids: Vec<&str> = app.choices().map(|(m, _)| m.id).collect();
     ids.dedup();
+    if app.search.installed() {
+        ids.push("search");
+    }
     let data: Vec<Value> = ids
         .iter()
         .map(|id| json!({ "id": id, "object": "model" }))
@@ -737,6 +752,9 @@ async fn chat(State(app): Shared, body: Bytes) -> Result<Json<Value>, ApiFail> {
     if request["stream"] == true {
         user("Streaming is not supported.")?;
     }
+    if request["model"] == "search" {
+        return search_chat(app, &request).await;
+    }
     let parts: Vec<&Value> = request["messages"]
         .as_array()
         .into_iter()
@@ -775,17 +793,59 @@ async fn chat(State(app): Shared, body: Bytes) -> Result<Json<Value>, ApiFail> {
         Ok((model.id, done?.text))
     })
     .await?;
-    Ok(Json(json!({
+    Ok(completion(answer.0, &answer.1))
+}
+
+fn completion(model: &str, content: &str) -> Json<Value> {
+    Json(json!({
         "id": format!("chatcmpl-{}", random_hex(12)),
         "object": "chat.completion",
         "created": Utc::now().timestamp(),
-        "model": answer.0,
+        "model": model,
         "choices": [{
             "index": 0,
             "finish_reason": "stop",
-            "message": { "role": "assistant", "content": answer.1 },
+            "message": { "role": "assistant", "content": content },
         }],
-    })))
+    }))
+}
+
+/// With the model `search`, the last user message is a question and the answer quotes
+/// statements word for word. No language model writes anything.
+async fn search_chat(app: Arc<App>, request: &Value) -> Result<Json<Value>, ApiFail> {
+    let question = request["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rfind(|m| m["role"] == "user")
+        .and_then(|m| m["content"].as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if question.is_empty() {
+        user("The last user message must be text.")?;
+    }
+    let content = blocking(move || {
+        let found = app.search.find(&question, None, None)?;
+        let (texts, photos) = crate::pages::cards(&app, &found);
+        let mut lines: Vec<String> = texts
+            .iter()
+            .map(|c| format!("[{}] {}, {}: {}", c.id, c.day, c.speaker, c.passage))
+            .collect();
+        lines.extend(photos.iter().filter_map(|c| {
+            let n = c.found?;
+            Some(format!(
+                "Photo: /photo/{}/{n} ({}, {})",
+                c.id, c.day, c.speaker
+            ))
+        }));
+        if lines.is_empty() {
+            lines.push("Nothing was found.".into());
+        }
+        Ok(lines.join("\n"))
+    })
+    .await?;
+    Ok(completion("search", &content))
 }
 
 #[cfg(test)]
