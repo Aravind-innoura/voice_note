@@ -47,7 +47,6 @@ pub struct App {
     pub flagger: Flagger,
     pub models: PathBuf,
     pub model: &'static Model,
-    pub language: String,
     /// None if only this computer can connect.
     pub access: Option<Access>,
     last_check: Mutex<LastCheck>,
@@ -116,7 +115,6 @@ impl App {
         flagger: Flagger,
         models: PathBuf,
         model: &'static Model,
-        language: String,
         access: Option<Access>,
     ) -> Self {
         let last_check = Mutex::default();
@@ -127,7 +125,6 @@ impl App {
             flagger,
             models,
             model,
-            language,
             access,
             last_check,
         }
@@ -148,27 +145,22 @@ impl App {
         };
     }
 
-    /// The model and language for a choice made on the page, such as `hindi/hi`.
-    fn choice(&self, choice: Option<&str>) -> Result<(&'static Model, String), UserError> {
-        let Some((model, language)) = choice.and_then(|c| c.split_once('/')) else {
-            return Ok((self.model, self.language.clone()));
-        };
-        match self
-            .choices()
-            .find(|(m, l)| m.id == model && *l == language)
-        {
-            Some((m, l)) => Ok((m, l.to_string())),
-            None => user("That language is not installed. Reload the page."),
+    /// The model chosen on the page or by an API client, or else the usual one.
+    fn choice(&self, id: Option<&str>) -> Result<&'static Model, UserError> {
+        match id {
+            None => Ok(self.model),
+            Some(id) => match self.choices().find(|m| m.id == id) {
+                Some(m) => Ok(m),
+                None => user("That model is not installed. Reload the page."),
+            },
         }
     }
 
-    fn choices(&self) -> impl Iterator<Item = (&'static Model, &'static str)> + '_ {
+    fn choices(&self) -> impl Iterator<Item = &'static Model> + '_ {
         let all = models::MODELS.iter().filter_map(|m| models::find(m.id));
         let demo = (self.model.id == models::DEMO.id).then_some(self.model);
         let real = all.filter(move |m| demo.is_none() && m.installed(&self.models));
-        demo.into_iter()
-            .chain(real)
-            .flat_map(|m| m.languages.iter().map(move |(l, _)| (m, *l)))
+        demo.into_iter().chain(real)
     }
 }
 
@@ -338,17 +330,9 @@ async fn health(State(app): Shared) -> Json<Value> {
 async fn setup(State(app): Shared) -> Json<Value> {
     let choices: Vec<Value> = app
         .choices()
-        .map(|(m, l)| {
-            let name = m
-                .languages
-                .iter()
-                .find(|(c, _)| *c == l)
-                .map_or(l, |(_, n)| n);
-            json!({ "model": m.id, "language": l, "label": format!("{name} ({})", m.label) })
-        })
+        .map(|m| json!({ "model": m.id, "label": m.label }))
         .collect();
-    let chosen = format!("{}/{}", app.model.id, app.language);
-    Json(json!({ "choices": choices, "chosen": chosen }))
+    Json(json!({ "choices": choices, "chosen": app.model.id }))
 }
 
 async fn statements(State(app): Shared) -> Result<Json<Value>, Fail> {
@@ -395,18 +379,13 @@ async fn new_statement(
     wav: Bytes,
 ) -> Result<Json<Value>, Fail> {
     blocking(move || {
-        let (model, language) = app.choice(q.choice.as_deref())?;
+        let model = app.choice(q.choice.as_deref())?;
         let seconds = check_wav(&wav)?;
         let (id, path) = app.store.create(&wav)?;
-        let done = app
-            .engine
-            .transcribe(model, &language, &path, seconds)
-            .and_then(|t| {
-                let name = model.file.name.trim_end_matches(".gguf");
-                app.store
-                    .transcribed(&id, &t, seconds, name, &language)
-                    .map(|()| t)
-            });
+        let done = app.engine.transcribe(model, &path, seconds).and_then(|t| {
+            let name = model.file.name.trim_end_matches(".gguf");
+            app.store.transcribed(&id, &t, seconds, name).map(|()| t)
+        });
         match done {
             Ok(t) => Ok(Json(
                 json!({ "id": id, "text": t.text, "notices": t.notices }),
@@ -627,7 +606,6 @@ async fn report(State(app): Shared, Path(id): Path<String>) -> Result<Response, 
                 ("reviewer", escape(&r.reviewer)),
                 ("time", escape(&r.sealed_at)),
                 ("model", escape(&r.model)),
-                ("language", escape(&r.language)),
                 ("seconds", r.seconds.to_string()),
                 ("text", escape(&corrected)),
                 ("notices", r.notices.iter().map(|n| p("note", n)).collect()),
@@ -708,8 +686,7 @@ async fn audio(
 }
 
 async fn v1_models(State(app): Shared) -> Json<Value> {
-    let mut ids: Vec<&str> = app.choices().map(|(m, _)| m.id).collect();
-    ids.dedup();
+    let mut ids: Vec<&str> = app.choices().map(|m| m.id).collect();
     if app.search.installed() {
         ids.push("search");
     }
@@ -746,7 +723,7 @@ impl IntoResponse for ApiFail {
 }
 
 /// `/v1/chat/completions` with one `input_audio` part holding a WAV file. Nothing is
-/// kept. `model` may be a model id, or a model and a language such as `hindi/en`.
+/// kept. `model` may be the name of a model, or else the usual one is used.
 async fn chat(State(app): Shared, body: Bytes) -> Result<Json<Value>, ApiFail> {
     let request: Value = parse(&body)?;
     if request["stream"] == true {
@@ -778,17 +755,13 @@ async fn chat(State(app): Shared, body: Bytes) -> Result<Json<Value>, ApiFail> {
     };
     let name = request["model"].as_str().unwrap_or("").to_string();
     let answer = blocking(move || {
-        let choice = match models::find(&name) {
-            Some(m) if m.speaks(&app.language) => Some(format!("{name}/{}", app.language)),
-            Some(m) => Some(format!("{name}/{}", m.languages[0].0)),
-            None => name.contains('/').then_some(name),
-        };
-        let (model, language) = app.choice(choice.as_deref())?;
+        let known = models::find(&name).map(|m| m.id);
+        let model = app.choice(known)?;
         let seconds = check_wav(&wav)?;
         let path = std::env::temp_dir().join(format!("voice-note-{}.wav", random_hex(8)));
         let done = std::fs::write(&path, &wav)
             .context("can't write a temporary file")
-            .and_then(|()| app.engine.transcribe(model, &language, &path, seconds));
+            .and_then(|()| app.engine.transcribe(model, &path, seconds));
         let _ = std::fs::remove_file(&path);
         Ok((model.id, done?.text))
     })

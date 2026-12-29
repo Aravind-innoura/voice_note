@@ -35,8 +35,7 @@ const PLACES: &str = "rig floor,drill floor,mud room,shaker room,pump room,pipe 
     monkey board,cellar deck,main deck,upper deck,lower deck,helideck,workshop,engine room,\
     moon pool,control room,port side,starboard,north,south,east,west";
 
-/// Finds the words where one mistake changes the meaning. Negations and digits in
-/// English, Hindi and Arabic; the rest in English only.
+/// Finds the words where one mistake changes the meaning.
 pub struct Flagger {
     rules: Vec<(&'static str, Regex)>,
 }
@@ -90,11 +89,11 @@ impl Flagger {
                 (
                     "negation",
                     re(
-                        r"(?i)\b(?:no|not|never|none|nobody|nothing|nowhere|neither|nor|without|cannot|\w+n['’]t|नहीं|नही|न|ना|मत|बिना|لا|لم|لن|ليس|ليست|دون|بدون)\b",
+                        r"(?i)\b(?:no|not|never|none|nobody|nothing|nowhere|neither|nor|without|cannot|\w+n['’]t)\b",
                     ),
                 ),
                 ("equipment", re(r"\b[A-Z]{1,5}-?[0-9]{1,5}[A-Z]?\b")),
-                ("number", re(r"\b\p{Nd}+(?:[.,:٫]\p{Nd}+)*\w*")),
+                ("number", re(r"\b[0-9]+(?:[.,:][0-9]+)*\w*")),
                 ("number", any_of(&numbers, "")),
                 ("equipment", any_of(&equipment, "s?")),
                 ("place", any_of(&places, "")),
@@ -424,8 +423,7 @@ fn sentences(text: &str) -> Vec<String> {
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         now.push(c);
-        // Full stops, and the Arabic question mark and the Hindi danda
-        let stop = matches!(c, '.' | '!' | '?' | '\u{61f}' | '\u{964}');
+        let stop = matches!(c, '.' | '!' | '?');
         if c == '\n' || (stop && chars.peek().is_none_or(|n| n.is_whitespace())) {
             out.push(std::mem::take(&mut now));
         }
@@ -464,7 +462,7 @@ mod tests {
     #[test]
     fn passages_cover_every_sentence() {
         let one = "It fell. ".repeat(50);
-        let text = format!("  {one}\nगिर गया। {}", "word ".repeat(100));
+        let text = format!("  {one}\nIt broke! {}", "word ".repeat(100));
         let p = passages(&text);
         assert_eq!(p.len(), 4, "{p:?}");
         let joined: String = p.iter().map(|&(a, b)| &text[a..b]).collect();
@@ -487,16 +485,6 @@ mod tests {
         let text = "It wasn’t locked at 14:20 near V-203 on the rig floor, two cranes, no gas.";
         assert_eq!(kinds(text), want.map(|(a, b)| (a.to_string(), b)));
         assert!(kinds("Another notable note.").is_empty());
-    }
-
-    #[test]
-    fn finds_hindi_and_arabic_negations() {
-        assert_eq!(
-            kinds("किसी को चोट नहीं लगी। १४:२० बजे"),
-            [("नहीं".into(), "negation"), ("१४:२०".into(), "number")]
-        );
-        assert_eq!(kinds("لم يصب أحد بأذى"), [("لم".into(), "negation")]);
-        assert!(kinds("नाम मतलब बनाना ولم").is_empty());
     }
 
     #[test]
@@ -595,8 +583,8 @@ mod tests {
                 .contains(&"The sling was not inspected before the lift.".into())
         );
         assert_eq!(
-            sentences("It was 3.5 m. गिर गया। हाँ"),
-            ["It was 3.5 m.", "गिर गया।", "हाँ"]
+            sentences("It was 3.5 m. It fell! Yes"),
+            ["It was 3.5 m.", "It fell!", "Yes"]
         );
     }
 

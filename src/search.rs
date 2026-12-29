@@ -248,6 +248,9 @@ impl Search {
         if !self.installed() {
             user("Search is not installed on this box.")?;
         }
+        if text.chars().any(|c| c.is_alphabetic() && c > '\u{24f}') {
+            user("Search in English.")?;
+        }
         if text.len() > 2000 {
             user("Use fewer words.")?;
         }

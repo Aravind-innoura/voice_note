@@ -34,7 +34,7 @@ shows a fixed example text, not what you say.
 On Linux with systemd, as root:
 
 ```sh
-packaging/install.sh            # or: packaging/install.sh nano hindi search
+packaging/install.sh            # or: packaging/install.sh nano accurate search
 ```
 
 It starts at boot and tablets can open `https://<address>:8443`. The installer prints
@@ -55,28 +55,25 @@ voice-note benchmark clip.wav --models /var/lib/voice-note/models --threads 2
 
 ## Models
 
-| Name | Model | Languages offered | Download | Engine memory |
-| --- | --- | --- | --- | --- |
-| `nano` | Cohere Transcribe 2 Nano | English, Arabic | 0.5 GB | 0.9 GB |
-| `accurate` | Cohere Transcribe 2 | English, Arabic | 2.4 GB | about 2.7 GB |
-| `hindi` | Qwen3-ASR 1.7B | Hindi, English | 2.2 GB | 2.7 GB |
+| Name | Model | Download | Engine memory |
+| --- | --- | --- | --- |
+| `nano` | Cohere Transcribe 2 Nano | 0.5 GB | 0.9 GB |
+| `accurate` | Cohere Transcribe 2 | 2.4 GB | about 2.7 GB |
 
-All are Apache 2.0. Downloads are pinned to a revision and checked with SHA-256. With
-more than one choice installed, the tablet asks which language is spoken. Only one
-model is in memory at a time. `hindi` gives no word times, so words can't be tapped.
+The app is for English only. Both models are Apache 2.0. Downloads are pinned to a revision and checked with SHA-256. With
+both installed, the tablet offers the choice. Only one is in memory at a time.
 
 ## Search
 
 `/search` looks in the sealed statements and photos. Each result shows the passage, the
 photos and the recording, which starts at that passage.
 
-| Question | How it is answered | Works in |
-| --- | --- | --- |
-| "man dropped off some steps" | Statements by meaning: [FastTextEmbed](https://github.com/dhaneshkk/fasttextembed) (bge-small-en) and [zvec](https://github.com/alibaba/zvec) | English |
-| GD-207, also as GD207 | Statements with that tag | Any language |
-| سقط, सीढ़ी | Statements with those words | Any language |
-| "worker on a yellow ladder" | Photos by what they show: SigLIP 2 | English best. Hindi is poor |
-| A photo | Photos that look like it | |
+| Question | How it is answered |
+| --- | --- |
+| "man dropped off some steps" | Statements by meaning: [FastTextEmbed](https://github.com/dhaneshkk/fasttextembed) (bge-small-en) and [zvec](https://github.com/alibaba/zvec) |
+| GD-207, also as GD207 | Statements with that tag |
+| "worker on a yellow ladder" | Photos by what they show: SigLIP 2 |
+| A photo | Photos that look like it |
 
 Measured on small sets, so test it with your own: the right statement was among the
 first 3 for 16 of 16 questions (first for 11), and the right photo for 13 of 13 (first
@@ -134,19 +131,17 @@ check the rules that apply to your site.
 ## Accuracy
 
 `voice-note metrics` compares the machine's text with what people corrected, for each
-model and language: word error rate, mistakes in critical words, and whether the
+model: word error rate, mistakes in critical words, and whether the
 highlighted words were the wrong ones (Matthews correlation coefficient).
 
-Negations and digits are highlighted in English, Hindi and Arabic. Equipment, places,
-number words and the ICAM keywords are English only. Add the site's own names with
+Negations, numbers, equipment and places are highlighted. Add the site's own names with
 `VOICE_NOTE_TERMS`. The ICAM draft only sorts the speaker's sentences by keyword: it
 is not a finding.
 
 ## API
 
 `POST /v1/chat/completions` takes one `input_audio` part with a base64 WAV file and
-answers in the OpenAI format. `model` is a name from the table, or a name and a
-language such as `hindi/en`. With the model `search`, send a question as text: the answer
+answers in the OpenAI format. `model` is a name from the table. With the model `search`, send a question as text: the answer
 quotes the statements that were found, word for word. Off this machine, send the access code as the API key.
 Nothing is stored.
 

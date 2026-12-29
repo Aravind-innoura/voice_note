@@ -5,7 +5,7 @@
 //! retention period while the chain still verifies.
 
 use crate::audio::{UserError, user};
-use crate::models::hex;
+use crate::models::{LANGUAGE, hex};
 use crate::text::{Group, Word, icam_draft};
 use crate::worker::Transcript;
 use anyhow::{Context, Result};
@@ -38,7 +38,6 @@ pub struct Store {
 pub struct Draft {
     pub seconds: f64,
     pub model: String,
-    pub language: String,
     pub words: Vec<Word>,
     pub notices: Vec<String>,
 }
@@ -288,19 +287,11 @@ impl Store {
         }
     }
 
-    pub fn transcribed(
-        &self,
-        id: &str,
-        t: &Transcript,
-        seconds: f64,
-        model: &str,
-        language: &str,
-    ) -> Result<()> {
+    pub fn transcribed(&self, id: &str, t: &Transcript, seconds: f64, model: &str) -> Result<()> {
         let folder = self.folder(id)?;
         let draft = Draft {
             seconds: (seconds * 10.0).round() / 10.0,
             model: model.into(),
-            language: language.into(),
             words: t.words.clone(),
             notices: t.notices.clone(),
         };
@@ -377,7 +368,7 @@ impl Store {
             sealed_at: Local::now().to_rfc3339_opts(SecondsFormat::Secs, false),
             seconds: draft.seconds,
             model: draft.model,
-            language: draft.language,
+            language: LANGUAGE.into(),
             recording_consent: true,
             notices: draft.notices,
             icam_draft: icam_draft(corrected),
@@ -607,7 +598,7 @@ mod tests {
             text: text.into(),
             ..Default::default()
         };
-        s.transcribed(&id, &t, 3.0, "demo", "en").unwrap();
+        s.transcribed(&id, &t, 3.0, "demo").unwrap();
         id
     }
 
@@ -620,11 +611,11 @@ mod tests {
     #[test]
     fn seals_once_and_reads_back() {
         let (_dir, s) = store();
-        let id = sealed(&s, "The sling was not inspected. गिर गया");
+        let id = sealed(&s, "The sling was not inspected. Δp");
         assert!(s.verify().is_empty());
         assert_eq!(
             s.load(&id).unwrap().corrected,
-            "The sling was not inspected. गिर गया"
+            "The sling was not inspected. Δp"
         );
         assert!(s.seal(&id, "x", "A", "B", 0).is_err());
         assert!(s.seal("20260101-00000000", "x", "A", "B", 0).is_err());

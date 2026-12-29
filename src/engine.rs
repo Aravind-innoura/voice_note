@@ -76,7 +76,6 @@ impl Engine {
     pub fn transcribe(
         &self,
         model: &'static Model,
-        language: &str,
         path: &Path,
         seconds: f64,
     ) -> Result<Transcript> {
@@ -84,7 +83,6 @@ impl Engine {
             + Duration::from_secs_f64(seconds * self.config.timeout_factor);
         let request = Request {
             path: std::path::absolute(path)?,
-            language: language.into(),
         };
         let mut slot = self.slot();
         let mut last = String::new();

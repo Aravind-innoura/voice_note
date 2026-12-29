@@ -63,8 +63,9 @@ together. For a separate voice note about each picture, make one statement for e
 
 1. Tell the speaker that their voice is being recorded and why. Tick the box only if
    they agree.
-2. Choose the **language spoken**, if the page asks. Choose what the person will really
-   speak: the wrong choice gives wrong text.
+2. Speak **English**. The app doesn't understand other languages, and may write down
+   something that was never said. If the page offers a choice under **Transcription**, the
+   slower one should make fewer mistakes.
 3. Press **Start recording**. Ask the speaker to say when and where it happened, what
    they were doing, and what they saw.
 4. Press **Stop recording**, and play a little of it to check that the voice is clear.
@@ -87,8 +88,7 @@ The machine makes mistakes, and they can look like normal sentences. Play the re
 and read along.
 
 1. **Check the coloured words first.** One wrong word there can turn the meaning
-   around. Tap a coloured word to hear that moment. With the Hindi model, tapping does
-   not work: use the player instead.
+   around. Tap a coloured word to hear that moment.
 2. **Then check everything else.** Words without colour can be wrong too, and a missing
    "not" has no colour at all.
 3. **Look for yellow messages** above the player. They tell you which parts had no
@@ -99,7 +99,7 @@ wrong, or remembers more, leave the text as it is and record a second statement.
 
 Under the text is a draft for the ICAM investigation. It sorts the speaker's sentences
 by keyword and often puts one in the wrong group. You don't need to fix it: the
-investigator decides. It only knows English.
+investigator decides.
 
 ## 4. Sign and seal
 
@@ -147,8 +147,6 @@ Tap **Search statements and photos** on the first page.
 - **Enter a tag**, such as GD-207, to find the statements that mention it.
 - **Search with a photo** to find photos that look like it. Under a photo that was found,
   **Find photos like this one** does the same.
-- In Hindi or Arabic, use words that were really said. Photo search works best in
-  English.
 
 Press play to hear the recording from the passage that was found. The words are always
 those of the sealed statement.
@@ -239,16 +237,15 @@ equipment: iron roughneck
 place: jack house 2
 ```
 
-### Add a language or a better model
+### Add the more accurate model
 
 From the repository, with every model you want named:
 
 ```sh
-sudo packaging/install.sh nano hindi search
+sudo packaging/install.sh nano accurate search
 ```
 
-The tablets then ask which language is spoken. Test with recordings of your own workers
-first: accuracy on real Hindi and Arabic speech has not been measured.
+The tablets then offer both. It needs about 2.7 GB of memory.
 
 ### Add search to an older installation
 

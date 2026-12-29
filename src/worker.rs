@@ -20,7 +20,6 @@ pub const DEMO_TEXT: &str = "At about 14:20 I was on the pipe deck with two othe
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
     pub path: PathBuf,
-    pub language: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -42,7 +41,7 @@ pub enum Response {
 }
 
 trait Engine {
-    fn transcribe(&mut self, path: &Path, language: &str) -> Result<Transcript>;
+    fn transcribe(&mut self, path: &Path) -> Result<Transcript>;
 }
 
 pub fn run(models: &Path, model: &str, threads: u16) -> Result<()> {
@@ -57,7 +56,7 @@ pub fn run(models: &Path, model: &str, threads: u16) -> Result<()> {
     answer(&Response::Ready);
     for line in requests {
         let request: Request = serde_json::from_str(&line)?;
-        answer(&match engine.transcribe(&request.path, &request.language) {
+        answer(&match engine.transcribe(&request.path) {
             Ok(t) => Response::Done(t),
             Err(e) => match e.downcast::<UserError>() {
                 Ok(e) => Response::Refused(e.0),
@@ -86,7 +85,7 @@ fn load(models: &Path, model: &str, threads: u16) -> Result<Box<dyn Engine>> {
 struct Demo;
 
 impl Engine for Demo {
-    fn transcribe(&mut self, path: &Path, _: &str) -> Result<Transcript> {
+    fn transcribe(&mut self, path: &Path) -> Result<Transcript> {
         // Used by the tests to see that the server survives a bad engine
         match std::env::var("VOICE_NOTE_DEMO_FAULT").as_deref() {
             Ok("crash") => std::process::abort(),
@@ -174,7 +173,7 @@ mod speech {
     impl Engine for Speech {
         /// The models invent text where nobody speaks, so only speech reaches them.
         /// Anything left out is reported, never dropped silently.
-        fn transcribe(&mut self, path: &Path, language: &str) -> Result<Transcript> {
+        fn transcribe(&mut self, path: &Path) -> Result<Transcript> {
             let pcm: Vec<f32> = read_wav(&std::fs::read(path)?)?
                 .into_iter()
                 .map(|v| f32::from(v) / 32768.0)
@@ -198,7 +197,7 @@ mod speech {
                 at = end;
             }
             let mut options = RunOptions::default();
-            options.language = Some(language.to_string());
+            options.language = Some(crate::models::LANGUAGE.to_string());
             if self.word_times {
                 options.timestamps = TimestampKind::Word;
             }

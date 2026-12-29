@@ -141,7 +141,7 @@ $("send").onclick = async () => {
   $("rec").disabled = $("pick").disabled = true;
   try {
     const r = await api(
-      "api/statements?choice=" + encodeURIComponent($("language").value),
+      "api/statements?choice=" + encodeURIComponent($("model").value),
       {
         method: "POST",
         headers: { "X-Statement": "1", "Content-Type": "audio/wav" },
@@ -346,29 +346,29 @@ async function setup() {
   try {
     const r = await api("api/setup");
     $("demo").hidden = !r.choices.some((c) => c.model === "demo");
-    $("language").replaceChildren(
+    $("model").replaceChildren(
       ...r.choices.map((c) => {
         const o = el("option", "", c.label);
-        o.value = c.model + "/" + c.language;
+        o.value = c.model;
         return o;
       }),
     );
     let last;
     try {
-      last = localStorage.getItem("language");
+      last = localStorage.getItem("model");
     } catch (e) {}
-    $("language").value =
+    $("model").value =
       [last, r.chosen].find((v) =>
-        [...$("language").options].some((o) => o.value === v),
-      ) || $("language").options[0].value;
+        [...$("model").options].some((o) => o.value === v),
+      ) || $("model").options[0].value;
     $("spoken").hidden = r.choices.length < 2;
   } catch (e) {
     fail(e.message);
   }
 }
-$("language").onchange = () => {
+$("model").onchange = () => {
   try {
-    localStorage.setItem("language", $("language").value);
+    localStorage.setItem("model", $("model").value);
   } catch (e) {}
 };
 async function list() {

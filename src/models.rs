@@ -18,16 +18,16 @@ pub struct ModelFile {
 pub struct Model {
     pub id: &'static str,
     pub label: &'static str,
-    /// Languages offered in the picker, best supported first.
-    pub languages: &'static [(&'static str, &'static str)],
     pub file: ModelFile,
 }
 
-pub const MODELS: [Model; 3] = [
+/// The only language of this app.
+pub const LANGUAGE: &str = "en";
+
+pub const MODELS: [Model; 2] = [
     Model {
         id: "nano",
-        label: "fast",
-        languages: &[("en", "English"), ("ar", "Arabic")],
+        label: "Fast",
         file: ModelFile {
             name: "cohere-transcribe-2.0-nano-Q8_0.gguf",
             url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf",
@@ -37,8 +37,7 @@ pub const MODELS: [Model; 3] = [
     },
     Model {
         id: "accurate",
-        label: "more accurate, slower",
-        languages: &[("en", "English"), ("ar", "Arabic")],
+        label: "More accurate, slower",
         file: ModelFile {
             name: "cohere-transcribe-2.0-Q8_0.gguf",
             url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf",
@@ -46,24 +45,12 @@ pub const MODELS: [Model; 3] = [
             size: 2_352_361_856,
         },
     },
-    Model {
-        id: "hindi",
-        label: "slower",
-        languages: &[("hi", "Hindi"), ("en", "English")],
-        file: ModelFile {
-            name: "Qwen3-ASR-1.7B-Q8_0.gguf",
-            url: "https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/resolve/92282af1610a2db19d66f2bef1e260f5deca782d/Qwen3-ASR-1.7B-Q8_0.gguf",
-            sha256: "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7",
-            size: 2_185_030_624,
-        },
-    },
 ];
 
 /// Fixed text and no speech recognition, to try the app without a model.
 pub const DEMO: Model = Model {
     id: "demo",
-    label: "demo",
-    languages: &[("en", "English")],
+    label: "Demo",
     file: ModelFile {
         name: "demo",
         url: "",
@@ -120,7 +107,7 @@ pub fn search_installed(folder: &Path) -> bool {
 }
 
 pub fn find(id: &str) -> Option<&'static Model> {
-    static ALL: [Model; 3] = MODELS;
+    static ALL: [Model; 2] = MODELS;
     static ONLY_DEMO: Model = DEMO;
     if id == DEMO.id {
         return Some(&ONLY_DEMO);
@@ -131,10 +118,6 @@ pub fn find(id: &str) -> Option<&'static Model> {
 impl Model {
     pub fn installed(&self, folder: &Path) -> bool {
         self.id == DEMO.id || (self.file.ready(folder) && SPEECH_DETECTOR.ready(folder))
-    }
-
-    pub fn speaks(&self, language: &str) -> bool {
-        self.languages.iter().any(|(code, _)| *code == language)
     }
 }
 

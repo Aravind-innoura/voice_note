@@ -39,9 +39,9 @@ struct Cli {
 enum Command {
     /// Start the server
     Serve(Serve),
-    /// Download models: nano, accurate and hindi for speech, and search
+    /// Download models: nano and accurate for speech, and search
     Download {
-        #[arg(required = true, value_parser = ["nano", "accurate", "hindi", "search"])]
+        #[arg(required = true, value_parser = ["nano", "accurate", "search"])]
         names: Vec<String>,
         #[arg(long, default_value = "models", env = "VOICE_NOTE_MODELS")]
         models: PathBuf,
@@ -102,12 +102,9 @@ struct DataArgs {
 struct SpeechArgs {
     #[arg(long, default_value = "models", env = "VOICE_NOTE_MODELS")]
     models: PathBuf,
-    /// Model used unless the tablet chooses another: nano, accurate, hindi, demo
+    /// Model used unless the tablet chooses another: nano, accurate, demo
     #[arg(long, default_value = "nano", value_parser = known_model, env = "VOICE_NOTE_MODEL")]
     model: &'static Model,
-    /// Language used unless the tablet chooses another. Default: the model's first
-    #[arg(long, env = "VOICE_NOTE_LANGUAGE")]
-    language: Option<String>,
     /// CPU cores for speech
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u16).range(1..=256), env = "VOICE_NOTE_THREADS")]
     threads: u16,
@@ -145,7 +142,7 @@ struct Serve {
 }
 
 fn known_model(id: &str) -> Result<&'static Model, String> {
-    models::find(id).ok_or_else(|| "use nano, accurate, hindi or demo".into())
+    models::find(id).ok_or_else(|| "use nano, accurate or demo".into())
 }
 
 fn positive(s: &str) -> Result<f64, String> {
@@ -156,7 +153,8 @@ fn positive(s: &str) -> Result<f64, String> {
 }
 
 impl SpeechArgs {
-    fn language(&self) -> Result<String> {
+    /// Stop with advice if the model is not there.
+    fn check(&self) -> Result<()> {
         if !self.model.installed(&self.models) {
             bail!(
                 "the model is not in {}. Run: voice-note download {} --models {}",
@@ -165,15 +163,7 @@ impl SpeechArgs {
                 self.models.display()
             );
         }
-        let language = self
-            .language
-            .as_deref()
-            .unwrap_or(self.model.languages[0].0);
-        if !self.model.speaks(language) {
-            let known: Vec<&str> = self.model.languages.iter().map(|l| l.0).collect();
-            bail!("the model '{}' offers: {}", self.model.id, known.join(", "));
-        }
-        Ok(language.to_string())
+        Ok(())
     }
 
     fn engine(&self) -> Arc<Engine> {
@@ -188,15 +178,14 @@ impl SpeechArgs {
     }
 }
 
-/// Accuracy for each model and language.
+/// Accuracy for each model.
 fn metrics(store: &Store, flagger: &Flagger) -> serde_json::Value {
     let mut groups: BTreeMap<String, Vec<Statement>> = BTreeMap::new();
     for entry in store.sealed() {
         if let Ok(s) = store.load(&entry.id)
             && s.record.model != models::DEMO.id
         {
-            let name = format!("{} ({})", s.record.model, s.record.language);
-            groups.entry(name).or_default().push(s);
+            groups.entry(s.record.model.clone()).or_default().push(s);
         }
     }
     let measured: BTreeMap<String, text::Metrics> = groups
@@ -263,11 +252,11 @@ fn main() -> Result<()> {
 
 fn benchmark(wav: &Path, speech: &SpeechArgs) -> Result<()> {
     let seconds = audio::check_wav(&std::fs::read(wav).context("can't read the recording")?)?;
-    let language = speech.language()?;
+    speech.check()?;
     let engine = speech.engine();
-    engine.transcribe(speech.model, &language, wav, seconds)?;
+    engine.transcribe(speech.model, wav, seconds)?;
     let start = Instant::now();
-    let t = engine.transcribe(speech.model, &language, wav, seconds)?;
+    let t = engine.transcribe(speech.model, wav, seconds)?;
     let took = start.elapsed().as_secs_f64();
     println!("{}", t.text);
     for notice in t.notices {
@@ -326,7 +315,7 @@ fn serve(args: Serve) -> Result<()> {
              microphone without HTTPS, and statements must not cross the network in clear"
         );
     }
-    let language = args.speech.language()?;
+    args.speech.check()?;
     let idle = args.speech.idle_minutes;
     let app = Arc::new(App::new(
         Search::new(
@@ -339,7 +328,6 @@ fn serve(args: Serve) -> Result<()> {
         Flagger::new(args.terms.as_deref())?,
         args.speech.models.clone(),
         args.speech.model,
-        language,
         if local {
             None
         } else {

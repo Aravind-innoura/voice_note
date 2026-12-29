@@ -252,7 +252,7 @@ fn refuses_bad_requests() {
         "forged by another site"
     );
     assert_eq!(s.post("/api/statements", b"RIFF").0, 400);
-    assert_eq!(s.post("/api/statements?choice=hindi/hi", &audio).0, 400);
+    assert_eq!(s.post("/api/statements?choice=accurate", &audio).0, 400);
     assert_eq!(
         s.post("/api/statements/20260101-00000000/seal", &seal("x"))
             .0,

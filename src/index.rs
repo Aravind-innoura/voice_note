@@ -292,24 +292,17 @@ impl Index {
     }
 
     fn find_text(&self, text: &str, day: Option<&str>) -> Result<Vec<TextHit>> {
-        let other_script = text.chars().any(|c| c.is_alphabetic() && c > '\u{24f}');
         let mut docs = Vec::new();
-        // The meaning is only known for English. In other languages, and for names of
-        // equipment such as GD-207, the words themselves must be there.
+        // Names of equipment such as GD-207 have no meaning: the words must be there
         let tags: Vec<Tag> = text
             .split_whitespace()
             .filter(|w| w.chars().any(char::is_numeric))
             .filter_map(Tag::new)
             .collect();
-        if other_script || !tags.is_empty() {
-            let words = if other_script {
-                text.to_string()
-            } else {
-                let all: Vec<&str> = tags.iter().map(|t| t.words.as_str()).collect();
-                all.join(" ")
-            };
+        if !tags.is_empty() {
+            let words: Vec<&str> = tags.iter().map(|t| t.words.as_str()).collect();
             let mut fts = z(Fts::new())?;
-            z(fts.set_match_string(&words))?;
+            z(fts.set_match_string(&words.join(" ")))?;
             let mut query = z(SearchQuery::fts("text", &fts, 100))?;
             z(query.set_output_fields(&["statement", "start", "end", "text"]))?;
             if let Some(day) = day {
@@ -317,12 +310,12 @@ impl Index {
             }
             for doc in z(self.texts.query(&query))? {
                 let body = z(doc.get_string("text"))?.unwrap_or_default();
-                if other_script || tags.iter().all(|t| t.pattern.is_match(&body)) {
+                if tags.iter().all(|t| t.pattern.is_match(&body)) {
                     docs.push(doc);
                 }
             }
         }
-        if !other_script && tags.len() < text.split_whitespace().count() {
+        if tags.len() < text.split_whitespace().count() {
             let vector = self
                 .embed
                 .try_embed_one(&format!("{ASK}{text}"))
@@ -512,7 +505,6 @@ mod tests {
             }
         }
         assert!(!Tag::new("20").unwrap().pattern.is_match("at 207"));
-        assert!(Tag::new("१४").unwrap().pattern.is_match("करीब १४ लोग"));
     }
 
     #[test]

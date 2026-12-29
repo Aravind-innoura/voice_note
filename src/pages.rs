@@ -215,7 +215,6 @@ async fn whole_page(
     };
     let nothing =
         !results.title.is_empty() && results.texts.is_empty() && results.photos.is_empty();
-    let script_note = q.chars().any(|c| c.is_alphabetic() && c > '\u{24f}');
     Ok(view! {
         <!DOCTYPE html>
         <html lang="en">
@@ -271,9 +270,6 @@ async fn whole_page(
                         } else {
                             <p class="soft">
                                 "Closest first. Some may not fit: listen and look before you use them."
-                                if script_note {
-                                    " In this language, statements are found by their exact words, and photo results are less reliable than in English."
-                                }
                             </p>
                         }
                     }

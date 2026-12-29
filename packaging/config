@@ -8,9 +8,8 @@ VOICE_NOTE_LISTEN=0.0.0.0:8443
 VOICE_NOTE_CERT=/etc/voice-note/cert.pem
 VOICE_NOTE_KEY=/etc/voice-note/key.pem
 
-# Model and language offered first: nano, accurate or hindi
+# Model used first: nano or accurate
 VOICE_NOTE_MODEL=nano
-#VOICE_NOTE_LANGUAGE=en
 
 # CPU cores for speech, and minutes before the model's memory is freed
 VOICE_NOTE_THREADS=2
