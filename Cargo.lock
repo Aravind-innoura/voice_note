@@ -2428,7 +2428,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4141,7 +4141,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vesdb-core"
 version = "0.1.0"
-source = "git+https://github.com/dhaneshkk/test1_vesdb?rev=4635126#46351261b2a34a9cc0f05c48652c9281f5833290"
+source = "git+https://github.com/dhaneshkk/test1_vesdb?rev=f94070e#f94070eaee9739a808c36e15259fda0402991c14"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -4157,7 +4157,7 @@ dependencies = [
 [[package]]
 name = "vesdb-store"
 version = "0.1.0"
-source = "git+https://github.com/dhaneshkk/test1_vesdb?rev=4635126#46351261b2a34a9cc0f05c48652c9281f5833290"
+source = "git+https://github.com/dhaneshkk/test1_vesdb?rev=f94070e#f94070eaee9739a808c36e15259fda0402991c14"
 dependencies = [
  "crc32c",
  "futures",

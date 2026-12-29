@@ -1,10 +1,10 @@
 # Voice Note
 
 Spoken incident statements for industrial sites. Someone records what happened on a
-tablet, and can mark parts of photos and say what they show. The machine writes it down, a person corrects it
-against the recording and signs it, and the result is sealed so that any later change
-shows. Past statements, recordings and photos can be searched by what happened or with
-a photo.
+tablet, and can draw rectangles on photos and say what each one shows. The machine writes
+the words down, a person corrects them against the recording and signs, and the result is
+sealed so that any later change shows. Past statements, recordings and photos can be
+searched by what happened or with a photo.
 
 It is one Rust program that runs on a CPU, next to other work. No GPU and no cloud:
 nothing leaves the machine once a model is downloaded.
@@ -40,20 +40,28 @@ shows a fixed example text, not what you say.
 
 ## Install on an edge box
 
-On Linux with systemd, as root:
+| Needs | |
+| --- | --- |
+| Processor | Intel or AMD with AVX2 (since about 2015), 2 cores for speech. No GPU |
+| Free memory | 1 GB with `nano`, 2.5 GB with search as well. `accurate` instead of `nano` adds about 2 GB |
+| Disk | 1 GB for `nano` and search, plus the recordings (2 MB a minute) and photos |
+| Tablets | Any current browser with a microphone. A camera for photos |
+
+On Linux with systemd, from the repository, after the build above:
 
 ```sh
-packaging/install.sh            # or: packaging/install.sh nano accurate search
+sudo packaging/install.sh nano search    # or only nano, or nano accurate search
 ```
 
 It starts at boot and tablets can open `https://<address>:8443`. The installer prints
 the access code they need. It also makes a self-signed certificate, so browsers warn
 once; put your own in `/etc/voice-note` to avoid that. Settings are in
-`/etc/voice-note/config`. Run the installer again to update.
+`/etc/voice-note/config`. To update, see the
+[user guide](docs/user-guide.md#update-to-a-new-version).
 
-**Builds move between machines.** They need a CPU with AVX2 (Intel and AMD since about
-2015), not the exact CPU of the build machine. On ARM, build on the box itself and set
-`TRANSCRIBE_CMAKE_ARGS=-DGGML_NATIVE=ON`, or it will be slow.
+A build runs on any CPU with AVX2, not only on the machine that made it. On ARM, build on
+the box itself and set `TRANSCRIBE_CMAKE_ARGS=-DGGML_NATIVE=ON`, or it will be slow. ARM
+has not been tested.
 
 **Measure it on the box**, while its other work runs. The file must be a 16 kHz mono
 WAV:
@@ -69,8 +77,18 @@ voice-note benchmark clip.wav --models /var/lib/voice-note/models --threads 2
 | `nano` | Cohere Transcribe 2 Nano | 0.5 GB | 0.9 GB |
 | `accurate` | Cohere Transcribe 2 | 2.4 GB | about 2.7 GB |
 
-The app is for English only. Both models are Apache 2.0. Downloads are pinned to a revision and checked with SHA-256. With
-both installed, the tablet offers the choice. Only one is in memory at a time.
+The app is for English only. Both models are Apache 2.0. Downloads are pinned to a
+revision and checked with SHA-256. With both installed, the tablet offers the choice.
+Only one is in memory at a time.
+
+## Photos and photo notes
+
+A statement can have 10 photos and 20 photo notes. A note is a rectangle on a photo and up
+to a minute of speech about it. It is transcribed, corrected and sealed like the
+statement, and can be found by what was said.
+
+The photo file is never changed. The rectangle is stored in the log, as parts of the
+photo's width and height, and is drawn over the photo when it is shown.
 
 ## Search
 
@@ -79,7 +97,7 @@ photos and the recording, which starts at that passage.
 
 | Question | How it is answered |
 | --- | --- |
-| "man dropped off some steps" | Statements by meaning: [FastTextEmbed](https://github.com/dhaneshkk/fasttextembed) (bge-small-en) and [zvec](https://github.com/alibaba/zvec) |
+| "man dropped off some steps" | Statements and photo notes by meaning: [FastTextEmbed](https://github.com/dhaneshkk/fasttextembed) (bge-small-en) and [zvec](https://github.com/alibaba/zvec) |
 | GD-207, also as GD207 | Statements with that tag |
 | "worker on a yellow ladder" | Photos by what they show: SigLIP 2 |
 | A photo | Photos that look like it |
@@ -105,18 +123,20 @@ inside the same server.
 | Memory runs out | The system ends the speech engine before anything else |
 | Search crashes or hangs | It also has its own process. Recording and sealing go on |
 | The server crashes or hangs | systemd starts it again, for ever. Tablets stay logged in, and a statement being corrected can still be sealed |
-| Power is lost while sealing | The unfinished part is erased at the next start. A sealed statement was already on disk |
+| Power is lost while sealing | A statement is sealed completely or not at all. The unfinished part is erased at the next start |
 | The log is damaged or changed | The server still runs and says so. Nothing can be sealed until someone has looked into it |
 | Nobody speaks | Speech models invent text in silence. Only parts with speech reach the model, and the tablet says which parts were left out |
 
 The engine runs at low priority on 2 cores and frees its memory after 10 idle minutes.
-`/healthz` is for monitoring.
+`/healthz` is for monitoring: `ok`, the loaded model, and how often speech and search
+failed since the start.
 
 ## Evidence
 
 The words are events in [Vesdb](https://github.com/dhaneshkk/test1_vesdb), an append-only
 log with a signed Merkle tree. It runs inside this program, in the folder `vesdb` of the
-data. The recordings and photos are files next to it, and the log holds their SHA-256.
+data. The recordings, photo notes and photos are files next to it, and the log holds
+their SHA-256.
 Everything is checked at the start and once a day, and on demand, also while the server
 runs:
 
@@ -124,10 +144,11 @@ runs:
 voice-note verify --data /var/lib/voice-note/statements
 ```
 
-A power cut can keep only a part of a statement's events, so the one that seals it comes
-last. `proofs/sealing.lean` proves that a statement which counts as sealed is complete,
-and that one whose last event is erased is erased completely. The proofs about the log
-itself are in Vesdb.
+The event that seals a statement is written last. `proofs/sealing.lean` proves that a
+statement which counts as sealed is complete, and that one whose last event is erased is
+erased completely. Vesdb also takes back a write that was cut off, with its own proofs.
+The proofs are about models of the code. Crashes were tested by stopping the program, not
+by cutting the power of a real box.
 
 What this does **not** cover:
 
@@ -153,8 +174,8 @@ check the rules that apply to your site.
 ## Accuracy
 
 `voice-note metrics` compares the machine's text with what people corrected, for each
-model: word error rate, mistakes in critical words, and whether the
-highlighted words were the wrong ones (Matthews correlation coefficient).
+model: word error rate, mistakes in critical words, and whether the highlighted words
+were the wrong ones (Matthews correlation coefficient).
 
 Negations, numbers, equipment and places are highlighted. Add the site's own names with
 `VOICE_NOTE_TERMS`. The ICAM draft only sorts the speaker's sentences by keyword: it
@@ -163,9 +184,11 @@ is not a finding.
 ## API
 
 `POST /v1/chat/completions` takes one `input_audio` part with a base64 WAV file and
-answers in the OpenAI format. `model` is a name from the table. With the model `search`, send a question as text: the answer
-quotes the statements that were found, word for word. Off this machine, send the access code as the API key.
-Nothing is stored.
+answers in the OpenAI format. `model` is a name from the table under [Models](#models).
+With the model `search`, send a question as text: the answer quotes the statements that
+were found, word for word.
+
+From another machine, send the access code as the API key. Nothing is stored.
 
 ## Development
 

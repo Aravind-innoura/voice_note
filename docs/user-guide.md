@@ -14,10 +14,11 @@ The people, incidents and photos in the pictures are invented.
 
 ## The short version
 
-1. Take photos, if you need any. Draw rectangles on them, and say what they show.
-2. Ask the speaker to agree to be recorded, and tick the box.
+1. Ask the speaker to agree to be recorded.
+2. Take photos, if you need any. Draw rectangles on them, and say what they show.
 3. Record what happened. Up to 5 minutes.
-4. Listen again and fix every wrong word. Check **no / not** and the numbers first.
+4. Listen again and fix every wrong word, in the photo notes too. Check **no / not** and
+   the numbers first.
 5. Enter both names and seal.
 
 **Do not reload or close the page before you seal.** The page can't open an unfinished
@@ -129,15 +130,15 @@ investigator decides.
 
 1. Enter the name of the **speaker** and of the person who **checked** the text.
 2. Let the speaker read the text, or read it to them.
-3. Tick the box when the whole text has been compared with the recording. If you change
-   the text after that, the tick goes away: compare again.
+3. Tick the box when the whole text and the photo notes have been compared with the
+   recordings. If you change the text after that, the tick goes away: compare again.
 4. Press **Seal statement**.
 
 **A sealed statement can't be edited.** If you find a mistake later, record a new
 statement and say which one it corrects.
 
-**Start over** discards the photos, the recording and the text. The box deletes its
-copy after 7 days.
+**Start over** discards the photos, the notes, the recording and the text. The box
+deletes its copy after 7 days.
 
 ![A sealed statement with its number, and the list of sealed statements](images/sealed.png)
 
@@ -150,9 +151,9 @@ Sealed statements are listed at the bottom of the first page. Tap a name to open
 
 ![A report with the recording, the text, the photos, the ICAM draft and the corrections](images/report.png)
 
-- **Evidence check passed** means that the recording, the photos, the text and the names
-  are the same as when they were sealed. It does not mean that the statement is true, or
-  prove who typed the names.
+- **Evidence check passed** means that the recording, the photos and their notes, the text
+  and the names are the same as when they were sealed. It does not mean that the statement
+  is true, or prove who typed the names.
 - **Corrections to the machine text** shows what people changed: removed words are
   crossed out and added words are underlined.
 - Each photo shows its numbered rectangles, with the notes and their recordings below.
@@ -174,7 +175,11 @@ Tap **Search statements and photos** on the first page.
   finds statements and photo notes that mean the same, and photos that show it.
 - **Enter a tag**, such as GD-207, to find the statements that mention it.
 
-The first list shows statements, and a second list below it shows photos.
+The first list shows statements, and a second list below it shows photos. When a photo
+note fits best, you see the photo with its rectangles, the words of the note and its own
+recording:
+
+![A photo note found with "missing bolts"](images/search-note.png)
 
 ### With a photo
 
@@ -186,8 +191,8 @@ Your photo is only used for the search and is not kept. Under a photo that was f
 
 ### Reading the results
 
-Press play to hear the recording from the passage that was found. The words are always
-those of the sealed statement.
+Press play to hear the recording from the passage that was found, or the photo note. The
+words are always those of the sealed statement.
 
 **Results are suggestions.** The first one is the closest, not always the right one, and
 search can't tell "there was a gas leak" from "there was no gas leak". Open the statement
@@ -205,9 +210,14 @@ A new statement can be found after about a minute.
 | No speech was heard, or no speech was found | Check that the microphone isn't covered. Record again, closer to it |
 | The recording is longer than 5 minutes | Record it in parts |
 | This file can't be read as audio | Try another format, such as WAV, MP3 or M4A |
+| A photo is larger than 25 MB | Choose a smaller picture size in the camera settings |
+| A photo is missing | The photo did not reach the box. Keep the page open and press the button again |
+| A statement can have 20 photo notes | Seal this statement, and put the other notes in a second one |
+| A photo note is empty | Write what was said, or remove the rectangle |
 | A photo can't be read | Use a JPEG or PNG file. Some phones save HEIC files: choose "Most compatible" in the camera settings |
 | The model got stuck on this recording | Record it again in shorter parts |
 | The server did not answer | Keep the page open. Check the tablet's Wi-Fi, wait a minute and press the button again |
+| Evidence check failed, or nothing can be sealed until this is looked into | Stop using the app and take statements on paper. Tell the person who runs the system |
 | Something failed on the server | Keep the page open and press the button again. If it fails twice, tell the person who runs the system |
 | Statements are still being added to the search | Try again later. After an update with many photos this can take an hour |
 | Demo mode | The text is a fixed example. Don't use it for real statements |
@@ -218,6 +228,12 @@ The first transcription after a quiet time is slower, because the model has to l
 while people's memories are fresh.
 
 ## Looking after the box
+
+[Access code](#show-the-access-code) · [Is it running?](#see-whether-it-is-running) ·
+[Check the evidence](#check-the-evidence) · [Back up](#back-up) ·
+[Restore](#restore-a-backup) · [Update](#update-to-a-new-version) ·
+[Settings](#change-settings) · [Models and search](#add-the-more-accurate-model) ·
+[Delete old statements](#delete-old-statements) · [Accuracy](#see-how-accurate-it-is)
 
 Installation is in the [README](../README.md#install-on-an-edge-box). The commands below
 are for a box installed that way. Run them with `sudo`, as the `voice-note` user as
@@ -258,13 +274,52 @@ Statements can still be read, but nothing can be sealed until the cause is known
 
 ```sh
 sudo systemctl stop voice-note
-# copy all of /var/lib/voice-note/statements to an encrypted place
+sudo sh -c 'umask 077; tar -C /var/lib/voice-note --exclude=search-1 -czf /root/voice-note-backup.tar.gz statements'
 sudo systemctl start voice-note
 ```
 
+Move that file to an encrypted place on another machine.
+
 The folder holds voices, photos and names, the access code, and the key that signs the
 log. Without `vesdb.key` the evidence can't be checked or continued. The models and the
-folder `search-1` don't need a backup. **Always make a backup before an update.**
+folder `search-1` don't need a backup.
+
+### Restore a backup
+
+Keep the present folder until you have checked the restored one:
+
+```sh
+sudo systemctl stop voice-note
+sudo mv /var/lib/voice-note/statements /var/lib/voice-note/statements.old
+sudo tar -C /var/lib/voice-note -xzpf /root/voice-note-backup.tar.gz
+sudo runuser -u voice-note -- voice-note verify --data /var/lib/voice-note/statements
+sudo systemctl start voice-note
+```
+
+Statements sealed after the backup are not in it. The search index is made again by
+itself.
+
+### Update to a new version
+
+1. [Make a backup](#back-up).
+2. In the repository, name the models you use:
+
+   ```sh
+   git pull
+   cargo build --release
+   sudo packaging/install.sh nano search
+   ```
+
+3. [Check the evidence](#check-the-evidence) and open a statement on a tablet.
+
+Do it when nobody is recording. Your settings, certificate and access code stay.
+
+**From a version before photo notes:** the first start moves the old statements to the new
+storage by itself, after checking them. The old file `ledger.jsonl` stays: don't delete
+it. After that, don't go back to the old version, because it can't read new statements.
+
+If the settings still contain `VOICE_NOTE_MODEL=hindi`, change it to `nano` before you
+update. That model was removed.
 
 ### Change settings
 
