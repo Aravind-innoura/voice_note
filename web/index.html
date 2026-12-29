@@ -103,8 +103,15 @@
               </p>
               <div id="photos" class="photos" hidden></div>
               <!-- Shown until there is a photo: a place to put one, rather than
-                   a warning about the one that is missing. -->
-              <div id="photohint" class="empty">
+                   a warning about the one that is missing. The whole card is the
+                   button that asks how. -->
+              <div
+                id="photohint"
+                class="empty empty-open"
+                role="button"
+                tabindex="0"
+                aria-label="No photos yet. Add a photo"
+              >
                 <span class="empty-icon" aria-hidden="true">
                   <svg
                     viewBox="0 0 24 24"
@@ -125,29 +132,44 @@
                   Take a photo of what you saw, or choose one from the tablet.
                   Add at least one to go on to recording.
                 </p>
+                <p class="empty-cta">Add a photo</p>
               </div>
-              <div class="row">
-                <button id="snap" class="plain">Take a photo</button
-                ><button id="choose" class="plain">Choose photos</button
-                ><input
-                  type="file"
-                  id="camera"
-                  accept="image/jpeg,image/png"
-                  capture="environment"
-                  hidden
-                /><input
-                  type="file"
-                  id="album"
-                  accept="image/jpeg,image/png"
-                  multiple
-                  hidden
-                />
+              <div class="row" id="addrow" hidden>
+                <button id="addphoto">Add a photo</button>
               </div>
+              <input
+                type="file"
+                id="camera"
+                accept="image/jpeg,image/png"
+                capture="environment"
+                hidden
+              />
+              <input
+                type="file"
+                id="album"
+                accept="image/jpeg,image/png"
+                multiple
+                hidden
+              />
+              <!-- One way of adding a photo at a time, chosen in the popup: the
+                   camera, or the photos already on the tablet. The button that
+                   was not chosen is not on screen while the other is open. -->
               <div id="cam" class="camera" hidden>
+                <p class="lbl">Take a photo</p>
                 <video id="camview" playsinline muted></video>
                 <div class="row">
                   <button id="shoot">Take the photo</button
                   ><button id="camoff" class="plain">Cancel</button>
+                </div>
+              </div>
+              <div id="picking" class="camera" hidden>
+                <p class="lbl">Choose photos</p>
+                <p class="soft">
+                  Pick one or more from this tablet. A statement takes up to 10.
+                </p>
+                <div class="row">
+                  <button id="pickfiles">Choose photos</button
+                  ><button id="pickoff" class="plain">Cancel</button>
                 </div>
               </div>
             </section>
@@ -277,10 +299,23 @@
                 decides where they belong.
               </p>
               <div id="draft"></div>
+              <!-- The seal is the next step, and it is not on screen until you
+                   say you are done reading. -->
+              <div class="row">
+                <button id="toSeal">Next: sign and seal</button>
+              </div>
             </section>
 
             <section id="s3" hidden>
               <h2>Sign and seal</h2>
+              <p class="soft">
+                This is the whole of what will be sealed: the text, the photos
+                and their notes, and the recording. Once it is sealed, nothing
+                in it can be changed.
+              </p>
+              <!-- What is about to be sealed, in the words and the notes as
+                   they stand now. Filled in when this step is opened. -->
+              <div id="summary" class="summary"></div>
               <label for="speaker">Speaker</label
               ><input type="text" id="speaker" autocomplete="off" />
               <label for="reviewer">Checked by</label
@@ -297,6 +332,7 @@
               </p>
               <div class="row">
                 <button id="seal" disabled>Seal statement</button
+                ><button id="backText" class="plain">Back to the text</button
                 ><button id="drop" class="plain">Start over</button>
               </div>
             </section>
@@ -324,6 +360,22 @@
         </main>
       </div>
     </div>
+
+    <!-- One question at a time, in this page's own words. The browser's box
+         brings its own chrome and none of the page around it, and on a tablet
+         it lands in the middle of the screen looking like an error. -->
+    <dialog
+      id="ask"
+      class="ask"
+      aria-labelledby="ask_title"
+      aria-describedby="ask_text"
+    >
+      <h2 id="ask_title"></h2>
+      <p id="ask_text" class="soft"></p>
+      <!-- Filled in from the code: a yes-or-no question has two answers, and a
+           choice has as many as it needs. -->
+      <div class="row" id="ask_actions"></div>
+    </dialog>
     <script src="app.js"></script>
   </body>
 </html>
