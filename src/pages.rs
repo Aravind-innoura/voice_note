@@ -146,6 +146,12 @@ fn answer(
     photo: Option<&[u8]>,
     since: Option<i64>,
 ) -> anyhow::Result<Results> {
+    // Not installed is said once, above the form. Running the question only to
+    // be told so where the answers would be puts the same sentence on the page
+    // twice, and the second one reads like a failure.
+    if !app.search.installed() {
+        return Ok(Results::default());
+    }
     let photo = photo.map(|p| BASE64_STANDARD.encode(p));
     let found = app.search.find(text, photo, since)?;
     let (texts, photos) = cards(app, &found);
