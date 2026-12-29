@@ -1,0 +1,231 @@
+# User guide
+
+How to take a spoken incident statement on a tablet. The last part,
+[Looking after the box](#looking-after-the-box), is for the person who runs the system.
+
+The people and the incident in the pictures are invented.
+
+**Contents:** [The short version](#the-short-version) ·
+[First time on a tablet](#first-time-on-a-tablet) · [1. Record](#1-record) ·
+[2. Correct the text](#2-correct-the-text) · [3. Sign and seal](#3-sign-and-seal) ·
+[4. Read a report](#4-read-a-report) · [If something goes wrong](#if-something-goes-wrong) ·
+[Looking after the box](#looking-after-the-box)
+
+## The short version
+
+1. Ask the speaker to agree to be recorded, and tick the box.
+2. Record what happened. Up to 5 minutes.
+3. Listen again and fix every wrong word. Check **no / not** and the numbers first.
+4. Enter both names and seal.
+
+**Do not reload or close the page before you seal.** The page can't open an unfinished
+statement again, so you would have to start over.
+
+First help anyone who is hurt and follow the site's emergency procedure. This app does
+not alert anyone.
+
+## First time on a tablet
+
+1. Open the address you were given, such as `https://192.168.1.20:8443`.
+2. The browser may warn that the connection is not private. Ask the person who runs the
+   system whether this is expected on your site before you continue.
+3. Enter the access code and press **Open**. The tablet stays logged in for a year.
+4. When you record for the first time, the browser asks for the microphone. Allow it.
+
+Anyone who can use a logged-in tablet can read and hear every sealed statement. Lock the
+screen when you put it down.
+
+## 1. Record
+
+![The Record screen with a finished recording, ready to transcribe](images/record.png)
+
+1. Tell the speaker that their voice is being recorded and why. Tick the box only if
+   they agree.
+2. Choose the **language spoken**, if the page asks. Choose what the person will really
+   speak: the wrong choice gives wrong text.
+3. Press **Start recording**. Ask the speaker to say when and where it happened, what
+   they were doing, and what they saw.
+4. Press **Stop recording**, and play a little of it to check that the voice is clear.
+5. Press **Transcribe**, or **Record again** if the sound is bad.
+
+For good text:
+
+- Go somewhere quiet and hold the tablet about 30 cm from the speaker.
+- Let one person speak at a time.
+- Let them use their own words. Don't suggest answers.
+- Recording stops at 5 minutes. For a longer account, make several statements.
+
+**Use an audio file** takes a recording made on another device, also up to 5 minutes.
+
+## 2. Correct the text
+
+![The correction screen, with negations, numbers, equipment and places highlighted](images/correct.png)
+
+The machine makes mistakes, and they can look like normal sentences. Play the recording
+and read along.
+
+1. **Check the coloured words first.** One wrong word there can turn the meaning
+   around. Tap a coloured word to hear that moment. With the Hindi model, tapping does
+   not work: use the player instead.
+2. **Then check everything else.** Words without colour can be wrong too, and a missing
+   "not" has no colour at all.
+3. **Look for yellow messages** above the player. They tell you which parts had no
+   clear speech, or where the machine may have invented text. Listen to those parts.
+
+**Write what was said, not what should have been said.** If the speaker got something
+wrong, or remembers more, leave the text as it is and record a second statement.
+
+Under the text is a draft for the ICAM investigation. It sorts the speaker's sentences
+by keyword and often puts one in the wrong group. You don't need to fix it: the
+investigator decides. It only knows English.
+
+## 3. Sign and seal
+
+![The Sign and seal screen with both names filled in](images/seal.png)
+
+1. Enter the name of the **speaker** and of the person who **checked** the text.
+2. Let the speaker read the text, or read it to them.
+3. Tick the box when the whole text has been compared with the recording. If you change
+   the text after that, the tick goes away: compare again.
+4. Press **Seal statement**.
+
+**A sealed statement can't be edited.** If you find a mistake later, record a new
+statement and say which one it corrects.
+
+**Start over** discards the recording and the text. The box deletes its copy after 7 days.
+
+After sealing you see the statement's number, such as `20261229-bed8b7f1`. Write it in
+the incident report. Then press **Open report** or **New statement**.
+
+## 4. Read a report
+
+Sealed statements are listed at the bottom of the first page. Tap a name to open one.
+
+![A report with the recording, the text, the ICAM draft and the corrections](images/report.png)
+
+- **Evidence check passed** means that the recording, the text and the names are the
+  same as when they were sealed. It does not mean that the statement is true, or prove
+  who typed the names.
+- **Corrections to the machine text** shows what people changed: removed words are
+  crossed out and added words are underlined.
+- To keep a copy on paper or as a PDF, use the browser's print function.
+
+If it says **Evidence check failed**, don't use the statement and don't try to repair
+anything. Tell the person who runs the system.
+
+## If something goes wrong
+
+| You see | What to do |
+| --- | --- |
+| That code is not right | Check the code with the person who runs the system. Small and capital letters are different |
+| The browser blocked the microphone | Allow the microphone for this page in the browser's settings, then try again |
+| The microphone only works over HTTPS | The address must start with `https://` |
+| No speech was heard, or no speech was found | Check that the microphone isn't covered. Record again, closer to it |
+| The recording is longer than 5 minutes | Record it in parts |
+| This file can't be read as audio | Try another format, such as WAV, MP3 or M4A |
+| The model got stuck on this recording | Record it again in shorter parts |
+| The server did not answer | Keep the page open. Check the tablet's Wi-Fi, wait a minute and press the button again |
+| Something failed on the server | Keep the page open and press the button again. If it fails twice, tell the person who runs the system |
+| Demo mode | The text is a fixed example. Don't use it for real statements |
+
+The first transcription after a quiet time is slower, because the model has to load.
+
+**If it doesn't work at all,** take the statement on paper. Don't wait for the system
+while people's memories are fresh.
+
+## Looking after the box
+
+Installation is in the [README](../README.md#install-on-an-edge-box). The commands below
+are for a box installed that way. Run them with `sudo`, as the `voice-note` user as
+shown, so that the files keep the right owner.
+
+### Show the access code
+
+```sh
+sudo runuser -u voice-note -- voice-note code --data /var/lib/voice-note/statements
+```
+
+### See whether it is running
+
+```sh
+systemctl status voice-note
+journalctl -u voice-note --since today
+curl -k https://localhost:8443/healthz
+```
+
+The last one answers `"ok": true`, and counts how often the speech engine failed since
+the server started. A number that keeps rising usually means too little memory or too
+little CPU time.
+
+### Check the evidence
+
+```sh
+sudo runuser -u voice-note -- voice-note verify --data /var/lib/voice-note/statements
+```
+
+It answers `OK`, the number of entries and the **head**, a long code that stands for the
+whole ledger. Copy the head and the number to another system every week, for example by
+email to the safety manager. Without that copy, nobody can notice if the newest
+statements are removed.
+
+If the check fails, copy the whole folder somewhere safe before you do anything else.
+
+### Back up
+
+Copy all of `/var/lib/voice-note/statements` to an encrypted place. It holds voices and
+names, and also the access code. The models don't need a backup.
+
+### Change settings
+
+Edit `/etc/voice-note/config`, then restart when nobody is recording:
+
+```sh
+sudo systemctl restart voice-note
+```
+
+To highlight the names your site uses, make the file `/etc/voice-note/terms`, with one
+name on each line, and turn on `VOICE_NOTE_TERMS` in the settings:
+
+```
+equipment: iron roughneck
+place: jack house 2
+```
+
+### Add a language or a better model
+
+From the repository, with every model you want named:
+
+```sh
+sudo packaging/install.sh nano hindi
+```
+
+The tablets then ask which language is spoken. Test with recordings of your own workers
+first: accuracy on real Hindi and Arabic speech has not been measured.
+
+### Delete old statements
+
+Nothing that was sealed is deleted until you decide so. To do it every day, set
+`VOICE_NOTE_RETENTION_DAYS` in the settings. To do it once, for example for everything
+older than 60 days:
+
+```sh
+sudo runuser -u voice-note -- voice-note purge --days 60 --data /var/lib/voice-note/statements
+```
+
+**There is no way back.** Agree on the number of days with the people responsible for
+investigations and for privacy, and make sure that no open case needs the statements.
+
+### See how accurate it is
+
+```sh
+sudo runuser -u voice-note -- voice-note metrics --data /var/lib/voice-note/statements
+```
+
+| Value | Meaning |
+| --- | --- |
+| `word_error_rate` | Part of the words that people had to change. 0.05 is 5% |
+| `critical` | For each kind of coloured word: how many were spoken, and how many the machine got wrong |
+| `highlight_mcc` | Whether the coloured words were the wrong ones. 1 is always, 0 is no better than chance |
+
+These numbers come from people's corrections. If nobody corrects the text carefully,
+they look better than they are.

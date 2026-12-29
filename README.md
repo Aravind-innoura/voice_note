@@ -7,6 +7,8 @@ signs it, and the result is sealed so that any later change shows.
 It is one Rust program that runs on a CPU, next to other work. No GPU and no cloud:
 nothing leaves the machine once a model is downloaded.
 
+**[User guide](docs/user-guide.md)**: how to take a statement, and how to look after the box.
+
 ## Try it
 
 You need Rust 1.89 or newer, a C++ compiler and CMake.
