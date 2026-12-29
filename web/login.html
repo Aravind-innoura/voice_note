@@ -1,16 +1,37 @@
 <!doctype html>
 <html lang="en">
-  <meta charset="utf-8" /><meta name="viewport" content="width=device-width" />
-  <title>Incident statements</title
-  ><link rel="icon" href="icon.svg" /><link rel="stylesheet" href="style.css" />
-  <main>
-    <h1>Incident statements</h1>
-    <form id="f">
-      <label for="c">Access code</label
-      ><input type="text" id="c" autocomplete="off" autocapitalize="none" />
-      <p id="m" class="bad" role="alert"></p>
-      <button>Open</button>
-    </form>
-  </main>
-  <script src="login.js"></script>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <meta name="color-scheme" content="light" />
+    <title>Incident statements</title>
+    <link rel="icon" href="icon.svg" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <!-- The shell without the navigation: until the access code is entered,
+         every link in it would only come back to this page. -->
+    <div class="shell">
+      <nav class="sidebar" aria-label="Pages">
+        <div class="brand">
+          <span class="logo"><img src="icon.svg" alt="" /></span>
+          <span>Voice Note</span>
+        </div>
+      </nav>
+      <div class="content">
+        <main>
+          <h1>Incident statements</h1>
+          <section>
+            <form id="f">
+              <label for="c">Access code</label
+              ><input type="text" id="c" autocomplete="off" autocapitalize="none" />
+              <p id="m" class="bad" role="alert"></p>
+              <button>Open</button>
+            </form>
+          </section>
+        </main>
+      </div>
+    </div>
+    <script src="login.js"></script>
+  </body>
 </html>

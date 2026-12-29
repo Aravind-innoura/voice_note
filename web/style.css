@@ -382,6 +382,12 @@ li {
   display: flex;
   flex-direction: column;
 }
+/* `main` centres itself with an auto margin, and in a flex column that shrinks
+   it to its widest line: a short statement would sit in a strip down the middle
+   of the column instead of using it. */
+.content > main {
+  width: 100%;
+}
 #err,
 #err2 {
   margin: 10px auto;
