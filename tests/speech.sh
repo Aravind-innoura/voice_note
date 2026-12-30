@@ -33,7 +33,12 @@ echo "ok: nothing invented without speech"
 server=$!
 for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q Open "$work/server.txt" && break; sleep 1; done
 url=$(awk '/Open/ { print $2 }' "$work/server.txt")
-send() { curl -sS -m 120 -H "X-Statement: 1" --data-binary @tests/jfk.wav "$url/api/statements"; }
+post() { curl -sS -m 120 -H "X-Statement: 1" "$@"; }
+send() {
+    id=$(post -d '{"writer":"w"}' "$url/api/drafts" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+    post --data-binary @tests/jfk.wav "$url/api/drafts/$id/recordings/0" >/dev/null
+    post -X POST "$url/api/drafts/$id/recordings/0/text"
+}
 send >"$work/first.txt"
 send >"$work/killed.txt" &
 request=$!

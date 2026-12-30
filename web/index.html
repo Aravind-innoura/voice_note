@@ -2,8 +2,15 @@
 <html lang="en">
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width" />
   <title>Incident statements</title
-  ><link rel="icon" href="icon.svg" /><link rel="stylesheet" href="style.css" />
+  ><link rel="icon" href="/icon.svg" /><link rel="stylesheet" href="/style.css" />
   <main>
+    <div id="me" class="row soft" hidden>
+      <span id="who"></span>
+      <span class="row"
+        ><a id="people" href="/people" hidden>People</a
+        ><button id="logout" class="plain">Log out</button></span
+      >
+    </div>
     <h1>Incident statements</h1>
     <p class="soft">
       Take photos, record what happened, correct the text, then seal it.
@@ -13,6 +20,17 @@
       with a speech engine to use it for real.
     </p>
     <div id="err" role="alert" hidden></div>
+
+    <section id="unfinished" hidden>
+      <h2>Unfinished statements</h2>
+      <p class="soft">
+        Only you can see these. They are deleted after <span id="days"></span>
+        days.
+      </p>
+      <ul id="drafts"></ul>
+    </section>
+
+    <p id="saved" class="soft" role="status" hidden></p>
 
     <section id="s0">
       <h2>Photos</h2>
@@ -141,6 +159,9 @@
       ><input type="text" id="speaker" autocomplete="off" />
       <label for="reviewer">Checked by</label
       ><input type="text" id="reviewer" autocomplete="off" />
+      <p id="mine" class="soft" hidden>
+        This is your login. If someone else checks the text, they must log in.
+      </p>
       <label class="tick"
         ><input type="checkbox" id="checked" /><span
           >I compared the whole text and the photo notes with the recordings,
@@ -150,7 +171,8 @@
       <p class="soft">After sealing, the text can't be edited.</p>
       <div class="row">
         <button id="seal" disabled>Seal statement</button
-        ><button id="drop" class="plain">Start over</button>
+        ><button id="later" class="plain">Finish later</button
+        ><button id="drop" class="plain">Delete</button>
       </div>
     </section>
 
@@ -167,11 +189,12 @@
 
     <section>
       <h2>Sealed statements</h2>
-      <p><a href="search">Search statements and photos</a></p>
+      <p id="find" hidden><a href="/search">Search statements and photos</a></p>
       <p id="state"></p>
       <p id="checked_at" class="soft"></p>
+      <p id="backup" hidden></p>
       <ul id="list"></ul>
     </section>
   </main>
-  <script src="app.js"></script>
+  <script src="/app.js"></script>
 </html>

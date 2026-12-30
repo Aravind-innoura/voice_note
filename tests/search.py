@@ -51,22 +51,37 @@ def call(path, body=None, kind="application/json", headers={"X-Statement": "1"})
         return e.code, e.read()
 
 
-def draft():
+def sound():
     data = struct.pack("<48000h", *(((i * 37) % 200 - 100) * 60 for i in range(48000)))
     wav = b"RIFF\0\0\0\0WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16)
     wav += b"data" + struct.pack("<I", len(data)) + data
-    return json.loads(call("/api/statements", wav, "audio/wav")[1])["id"]
+    return wav
+
+
+def draft():
+    new = json.loads(call("/api/drafts", {"writer": "w"})[1])["id"]
+    speak(new, 0, sound())
+    return new
+
+
+def speak(new, n, wav):
+    path = f"/api/drafts/{new}/recordings/{n}"
+    assert call(path, wav, "audio/wav")[0] == 200
+    assert call(path + "/text", b"")[0] == 200
 
 
 def seal(text, photos=(), new=None, notes=()):
     """Notes are (photo, text)."""
     new = new or draft()
     for n, photo in enumerate(photos, 1):
-        assert call(f"/api/statements/{new}/photos/{n}", photo, "image/png")[0] == 200
-    body = {"text": text, "speaker": "A <b>", "reviewer": "R", "checked": True, "consent": True, "photos": len(photos),
-            "notes": [{"draft": draft(), "photo": p, "text": t, "x": 0.1, "y": 0.2, "width": 0.5, "height": 0.5}
-                      for p, t in notes]}
-    assert call(f"/api/statements/{new}/seal", body)[0] == 200
+        assert call(f"/api/drafts/{new}/photos/{n}", photo, "image/png")[0] == 200
+    for n in range(len(notes)):
+        speak(new, n + 1, sound())
+    work = {"text": text, "speaker": "A <b>", "consent": True, "photos": list(range(1, len(photos) + 1)),
+            "notes": [{"recording": n, "photo": p, "text": t, "x": 0.1, "y": 0.2, "width": 0.5, "height": 0.5}
+                      for n, (p, t) in enumerate(notes, 1)]}
+    body = {"writer": "w", "work": work, "reviewer": "R", "checked": True}
+    assert call(f"/api/drafts/{new}/seal", body)[0] == 200
     return new
 
 

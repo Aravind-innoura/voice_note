@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width" />
+  <title>People</title
+  ><link rel="icon" href="/icon.svg" /><link rel="stylesheet" href="/style.css" />
+  <main>
+    <p><a href="/">Incident statements</a></p>
+    <h1>People</h1>
+    <div id="err" role="alert" hidden></div>
+    <p id="told" class="note" role="status" hidden></p>
+    <section>
+      <h2>Who can log in</h2>
+      <ul id="list"></ul>
+    </section>
+    <section>
+      <h2>Add someone</h2>
+      <form id="add">
+        <label for="name">Full name, as it should be on statements</label
+        ><input type="text" id="name" autocomplete="off" required />
+        <label for="login">Login, such as a.kumar</label
+        ><input
+          type="text"
+          id="login"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          required
+        />
+        <label for="role">Role</label
+        ><select id="role"></select>
+        <p></p>
+        <button>Add</button>
+      </form>
+    </section>
+  </main>
+  <script src="/people.js"></script>
+</html>

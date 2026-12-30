@@ -4176,6 +4176,7 @@ name = "voice-note"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "axum-server",
  "base64 0.22.1",

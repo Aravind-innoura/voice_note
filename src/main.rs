@@ -1,6 +1,7 @@
 //! Spoken incident statements: record, transcribe on the CPU, correct, sign and seal.
 
 mod audio;
+mod backup;
 mod engine;
 #[cfg(feature = "search")]
 mod index;
@@ -8,6 +9,7 @@ mod ledger;
 mod models;
 mod notify;
 mod pages;
+mod people;
 mod process;
 mod search;
 mod server;
@@ -16,9 +18,11 @@ mod text;
 mod worker;
 
 use anyhow::{Context, Result, bail};
+use backup::Backup;
 use clap::{Args, Parser, Subcommand};
 use engine::Engine;
 use models::Model;
+use people::People;
 use search::Search;
 use server::{Access, App};
 use std::collections::BTreeMap;
@@ -26,7 +30,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use store::{Statement, Store, make_folder, random_hex};
+use store::{Statement, Store, make_folder, random_hex, replace_safely};
 use text::Flagger;
 use vesdb_store::StoreError;
 
@@ -55,7 +59,13 @@ enum Command {
         speech: SpeechArgs,
     },
     /// Check the log, its signatures and every file
-    Verify(DataArgs),
+    Verify {
+        #[command(flatten)]
+        data: DataArgs,
+        /// Also compare the log with roots that were copied before, such as roots.txt
+        #[arg(long)]
+        roots: Option<PathBuf>,
+    },
     /// Accuracy so far, from the corrections people made
     Metrics {
         #[command(flatten)]
@@ -70,8 +80,28 @@ enum Command {
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         days: u64,
     },
-    /// Show the access code for tablets
+    /// Copy the evidence to another place, now. An empty folder becomes the backup folder
+    Backup {
+        #[command(flatten)]
+        data: DataArgs,
+        #[arg(long, env = "VOICE_NOTE_BACKUP")]
+        to: PathBuf,
+    },
+    /// Make the data folder again from a backup, and check it
+    Restore {
+        #[command(flatten)]
+        data: DataArgs,
+        #[arg(long, env = "VOICE_NOTE_BACKUP")]
+        from: PathBuf,
+    },
+    /// Show the access code, to add the first manager and for programs
     Code(DataArgs),
+    /// Give someone a new password for one login, such as a manager who forgot theirs
+    Password {
+        #[command(flatten)]
+        data: DataArgs,
+        login: String,
+    },
     /// The search process, started by the server
     #[cfg(feature = "search")]
     #[command(hide = true)]
@@ -141,6 +171,12 @@ struct Serve {
     /// Every day, delete the content of statements older than this many days
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..), env = "VOICE_NOTE_RETENTION_DAYS")]
     retention_days: Option<u64>,
+    /// Keep a copy of the evidence in this folder. Prepare it with: voice-note backup
+    #[arg(long, env = "VOICE_NOTE_BACKUP")]
+    backup: Option<PathBuf>,
+    /// Ask for a login on this computer too. Other devices always need one
+    #[arg(long)]
+    login: bool,
 }
 
 fn known_model(id: &str) -> Result<&'static Model, String> {
@@ -222,9 +258,14 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Benchmark { wav, speech } => benchmark(&wav, &speech),
-        Command::Verify(a) => {
-            let store = Store::read(&a.data)?;
-            let problems = store.verify();
+        Command::Verify { data, roots } => {
+            let store = Store::read(&data.data)?;
+            let mut problems = store.verify();
+            if let Some(path) = roots {
+                let roots = std::fs::read_to_string(&path)
+                    .with_context(|| format!("can't read {}", path.display()))?;
+                problems.extend(store.check_roots(&roots));
+            }
             if !problems.is_empty() {
                 bail!("evidence check failed\n{}", problems.join("\n"));
             }
@@ -248,8 +289,25 @@ fn main() -> Result<()> {
             println!("Deleted the content of {n} statements");
             Ok(())
         }
+        Command::Backup { data, to } => {
+            let store = Store::read(&data.data)?;
+            backup::start(&store, &data.data, &to)?;
+            let size = backup::run(&store, &to)?;
+            println!("Copied {size} events and their files to {}", to.display());
+            Ok(())
+        }
+        Command::Restore { data, from } => {
+            let (size, root) = backup::restore(&from, &data.data)?;
+            println!("OK, {size} events. Root: {root}");
+            Ok(())
+        }
         Command::Code(a) => {
-            println!("{}", access(&a.data)?.code);
+            println!("{}", access_code(&a.data)?);
+            Ok(())
+        }
+        Command::Password { data, login } => {
+            println!("{}", People::new(&data.data).reset(&login)?);
+            println!("Works for one login, which asks for a new password");
             Ok(())
         }
         #[cfg(feature = "search")]
@@ -293,30 +351,22 @@ fn benchmark(wav: &Path, speech: &SpeechArgs) -> Result<()> {
     Ok(())
 }
 
-/// The access code and session are kept, so that tablets still work after a restart.
-fn access(data: &Path) -> Result<Access> {
+/// The access code is kept in a file, so that it stays the same.
+fn access_code(data: &Path) -> Result<String> {
     let path = data.join("access");
-    let read = || std::fs::read_to_string(&path).ok();
-    let text = match read() {
-        Some(t) => t,
-        None => {
-            make_folder(data)?;
-            let text = format!("{}\n{}\n", random_hex(5), random_hex(32));
-            std::fs::write(&path, &text)
-                .with_context(|| format!("can't write {}", path.display()))?;
-            text
-        }
-    };
-    match text.lines().collect::<Vec<_>>()[..] {
-        [code, session] if code.len() >= 10 && session.len() >= 32 => Ok(Access {
-            code: code.into(),
-            session: session.into(),
-        }),
-        _ => bail!(
-            "{} is damaged. Delete it to get a new access code",
-            path.display()
-        ),
+    // Before there were logins, everyone had the code, and a second line held a session.
+    // Now it can make a manager, so that one must not work any more
+    if let Ok(t) = std::fs::read_to_string(&path)
+        && let [code] = t.lines().collect::<Vec<_>>()[..]
+        && code.len() >= 10
+    {
+        return Ok(code.into());
     }
+    make_folder(data)?;
+    let code = random_hex(5);
+    replace_safely(&path, format!("{code}\n").as_bytes())
+        .with_context(|| format!("can't write {}", path.display()))?;
+    Ok(code)
 }
 
 fn serve(args: Serve) -> Result<()> {
@@ -340,12 +390,23 @@ fn serve(args: Serve) -> Result<()> {
         Flagger::new(args.terms.as_deref())?,
         args.speech.models.clone(),
         args.speech.model,
-        if local {
+        if local && !args.login {
             None
         } else {
-            Some(access(&args.data.data)?)
+            Some(Access {
+                people: People::new(&args.data.data),
+                code: access_code(&args.data.data)?,
+            })
         },
+        args.backup.map(Backup::new),
     ));
+    let copies = app.clone();
+    std::thread::spawn(move || {
+        while let Some(backup) = &copies.backup {
+            backup.keep_up(&copies.store);
+            std::thread::sleep(backup::LOOK);
+        }
+    });
     let listener = std::net::TcpListener::bind(args.listen)
         .with_context(|| format!("can't use {}", args.listen))?;
     listener.set_nonblocking(true)?;
@@ -376,14 +437,17 @@ async fn run(
     tls: Option<(PathBuf, PathBuf)>,
 ) -> Result<()> {
     let scheme = if tls.is_some() { "https" } else { "http" };
+    let first = match &app.access {
+        Some(access) if access.people.needs_manager()? => {
+            "\nAdd the first manager in the browser. For the code, run: voice-note code"
+        }
+        _ => "",
+    };
     println!(
-        "Open {scheme}://{} (model: {})",
+        "Open {scheme}://{} (model: {}){first}",
         listener.local_addr()?,
         app.model.id
     );
-    if app.access.is_some() {
-        println!("Tablets need the access code. To see it, run: voice-note code");
-    }
     let handle = axum_server::Handle::new();
     tokio::spawn(stop_on_signal(handle.clone()));
     tokio::spawn(sign_of_life(app.clone()));

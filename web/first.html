@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width" />
+  <title>Add the first manager</title
+  ><link rel="icon" href="/icon.svg" /><link rel="stylesheet" href="/style.css" />
+  <main>
+    <h1>Add the first manager</h1>
+    <p>
+      Nobody can log in yet. The first manager can then add the others. The access
+      code was shown when Voice Note was installed.
+    </p>
+    <form id="f" data-to="/first">
+      <label for="code">Access code</label
+      ><input
+        type="text"
+        id="code"
+        autocomplete="off"
+        autocapitalize="none"
+        spellcheck="false"
+        required
+      />
+      <label for="name">Your full name, as it should be on statements</label
+      ><input type="text" id="name" autocomplete="name" required />
+      <label for="login">Login, such as s.rahman</label
+      ><input
+        type="text"
+        id="login"
+        autocomplete="username"
+        autocapitalize="none"
+        spellcheck="false"
+        required
+      />
+      <label for="password">Password, at least 10 characters</label
+      ><input
+        type="password"
+        id="password"
+        autocomplete="new-password"
+        required
+      />
+      <label for="repeat">Password again</label
+      ><input type="password" id="repeat" autocomplete="new-password" required />
+      <p id="m" class="bad" role="alert"></p>
+      <button>Add manager</button>
+    </form>
+  </main>
+  <script src="/login.js"></script>
+</html>

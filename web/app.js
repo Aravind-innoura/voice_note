@@ -1,10 +1,26 @@
 const $ = (i) => document.getElementById(i),
-  H = { "X-Statement": "1", "Content-Type": "application/json" };
-let wav, url, id, recorder, timer, checking;
+  H = { "X-Statement": "1", "Content-Type": "application/json" },
+  post = (body) => ({ method: "POST", headers: H, body: JSON.stringify(body) }),
+  send = (body, type) => ({
+    method: "POST",
+    headers: { "X-Statement": "1", "Content-Type": type },
+    body,
+  });
+// This page, so that an older one can't overwrite what is done here
+const writer = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) =>
+  b.toString(16).padStart(2, "0"),
+).join("");
+let wav, wavSent, url, id, recorder, timer, checking;
 const fail = (m) => {
   // An open photo covers the page
   const e = $($("editor").open ? "err2" : "err");
   e.textContent = m;
+  if (/^You are not logged in/.test(m)) {
+    const a = el("a", "", " Log in");
+    a.href = "/";
+    a.target = "_blank";
+    e.append(a);
+  }
   e.hidden = !m;
   if (m) e.scrollIntoView({ block: "nearest" });
 };
@@ -16,7 +32,7 @@ async function api(path, opt) {
     throw Error("The server did not answer. Check the network and try again.");
   }
   const j = await r.json();
-  if (!r.ok) throw Error(j.error);
+  if (!r.ok) throw Object.assign(Error(j.error), { status: r.status });
   return j;
 }
 function el(t, c, s) {
@@ -30,6 +46,7 @@ $("nomic").hidden = canRecord;
 function consented(from) {
   const yes = $(from).checked;
   $("consent").checked = $("consent2").checked = yes;
+  if (id) changed();
   $("rec").disabled = $("nrec").disabled = !yes || !canRecord;
   $("pick").disabled = !yes;
 }
@@ -80,10 +97,12 @@ async function use(blob) {
   fail("");
   try {
     wav = await toWav(blob);
+    wavSent = false;
     if (url) URL.revokeObjectURL(url);
     url = URL.createObjectURL(wav);
     $("play1").src = $("play2").src = url;
     $("ready").hidden = false;
+    changed();
   } catch (e) {
     fail(e.message);
   }
@@ -139,12 +158,85 @@ $("rec").onclick = async () => {
     $("pick").disabled = true;
   }
 };
-const transcribe = (body) =>
-  api("api/statements?choice=" + encodeURIComponent($("model").value), {
-    method: "POST",
-    headers: { "X-Statement": "1", "Content-Type": "audio/wav" },
-    body,
-  });
+// What the server wrote down for a recording: 0 is the statement, the others are notes
+const transcribe = (n) =>
+  api(
+    `/api/drafts/${id}/recordings/${n}/text?choice=` +
+      encodeURIComponent($("model").value),
+    { method: "POST", headers: H },
+  );
+
+// Everything is sent to the box as soon as it changes, and tried again if that fails.
+// Then a reload, an empty battery or a lost network does not lose it
+let dirty = false,
+  stopped = false,
+  tries,
+  queue = Promise.resolve();
+const work = () => ({
+  text: $("text").value,
+  speaker: $("speaker").value,
+  consent: $("consent").checked,
+  photos: photos.filter((p) => p.sent).map((p) => p.n),
+  notes: photos
+    .filter((p) => p.sent)
+    .flatMap((p) =>
+      p.marks
+        .filter((m) => m.done)
+        .map((m) => ({ recording: m.k, photo: p.n, ...m.box, text: m.text })),
+    ),
+});
+async function begin() {
+  if (id) return;
+  id = (await api("/api/drafts", post({ writer }))).id;
+  history.replaceState(null, "", "#" + id); // a reload opens it again
+  $("unfinished").hidden = true;
+}
+async function push() {
+  if (stopped) return;
+  try {
+    await begin();
+    for (const p of [...photos])
+      if (!p.sent && photos.includes(p)) {
+        await api(`/api/drafts/${id}/photos/${p.n}`, send(p.blob, p.blob.type));
+        p.sent = true;
+      }
+    while (wav && !wavSent) {
+      const sound = wav;
+      await api(`/api/drafts/${id}/recordings/0`, send(sound, "audio/wav"));
+      wavSent = sound === wav;
+    }
+    if (!dirty) return;
+    dirty = false;
+    await api(`/api/drafts/${id}`, post({ writer, work: work() }));
+    state("Saved on the box. You can reload the page or finish later.");
+  } catch (e) {
+    dirty = true;
+    state("Not saved yet: " + e.message, true);
+    // Some things only the person can change, such as a page that is open twice
+    if (e.status !== 400) tries = setTimeout(() => flush().catch(() => {}), 5000);
+    throw e;
+  }
+}
+function state(text, bad) {
+  $("saved").textContent = text;
+  $("saved").className = bad ? "bad" : "soft";
+  $("saved").hidden = false;
+}
+// One after the other, and never two at once
+function flush() {
+  clearTimeout(tries);
+  const now = queue.then(push);
+  queue = now.catch(() => {});
+  return now;
+}
+function save() {
+  dirty = true;
+  clearTimeout(tries);
+  tries = setTimeout(() => flush().catch(() => {}), 700);
+}
+addEventListener("beforeunload", (e) => {
+  if (dirty || recorder || busyNote) e.preventDefault();
+});
 $("pick").onclick = () => $("file").click();
 $("file").onchange = () => {
   if ($("file").files[0]) use($("file").files[0]);
@@ -154,20 +246,25 @@ $("again").onclick = () => {
   $("ready").hidden = true;
   wav = null;
 };
+function showText(r) {
+  $("notices").replaceChildren(...r.notices.map((n) => el("p", "note", n)));
+  $("s1").hidden = true;
+  $("s2").hidden = $("s3").hidden = false;
+  $("s2").scrollIntoView();
+  check();
+}
 $("send").onclick = async () => {
   fail("");
   $("ready").hidden = true;
   $("wait").hidden = false;
   $("rec").disabled = $("pick").disabled = true;
   try {
-    const r = await transcribe(wav);
-    id = r.id;
+    dirty = true;
+    await flush();
+    const r = await transcribe(0);
     $("text").value = r.text;
-    $("notices").replaceChildren(...r.notices.map((n) => el("p", "note", n)));
-    $("s1").hidden = true;
-    $("s2").hidden = $("s3").hidden = false;
-    $("s2").scrollIntoView();
-    check();
+    showText(r);
+    changed();
   } catch (e) {
     fail(e.message);
     $("ready").hidden = false;
@@ -176,8 +273,8 @@ $("send").onclick = async () => {
     $("wait").hidden = true;
   }
 };
-// Photos stay on the tablet until sealing, as the camera made them. Each has `marks`:
-// a rectangle, and what was said about it
+// The box gets the files as the camera made them. Each photo has a number `n` that stays,
+// and `marks`: a rectangle, the number `k` of its recording, and what was said about it
 const photos = [];
 let sealing = false;
 const numbered = () => {
@@ -263,14 +360,20 @@ function draw(box) {
     }),
   );
 }
+// The smallest number that is not used
+function free(used) {
+  let n = 1;
+  while (used.includes(n)) n++;
+  return n;
+}
 let busyNote = false;
 function choose(m) {
   if (!photo) return;
   mark = m;
   $("notebox").hidden = !m;
-  $("nready").hidden = !m || !m.id;
-  $("nrec").textContent = m && m.id ? "Record again" : "Record note";
-  if (m && m.id) {
+  $("nready").hidden = !m || !m.done;
+  $("nrec").textContent = m && m.done ? "Record again" : "Record note";
+  if (m && m.done) {
     $("nplay").src = m.url;
     $("ntext").value = m.text;
     checkNote();
@@ -279,7 +382,7 @@ function choose(m) {
 }
 // Rectangles without words are not kept
 function tidy() {
-  photo.marks = photo.marks.filter((m) => m.id && m.text.trim());
+  photo.marks = photo.marks.filter((m) => m.done && m.text.trim());
 }
 function add(box) {
   tidy();
@@ -289,7 +392,8 @@ function add(box) {
     draw();
     return;
   }
-  const m = { box, text: "" };
+  const used = photos.flatMap((p) => p.marks.map((m) => m.k)),
+    m = { box, text: "", done: false, k: free(used) };
   photo.marks.push(m);
   choose(m);
   $("notebox").scrollIntoView({ block: "nearest" });
@@ -346,10 +450,14 @@ $("nrec").onclick = async () => {
     $("nrec").disabled = true;
     $("nwait").hidden = false;
     try {
-      const sound = await toWav(blob),
-        r = await transcribe(sound);
+      const sound = await toWav(blob);
+      dirty = true;
+      await flush();
+      m.done = false; // the old text does not fit the new recording
+      await api(`/api/drafts/${id}/recordings/${m.k}`, send(sound, "audio/wav"));
+      const r = await transcribe(m.k);
       if (m.url) URL.revokeObjectURL(m.url);
-      Object.assign(m, { id: r.id, text: r.text, notices: r.notices });
+      Object.assign(m, { done: true, text: r.text });
       m.url = URL.createObjectURL(sound);
       changed();
       if (r.notices.length) fail(r.notices.join(" "));
@@ -372,7 +480,7 @@ $("ntext").oninput = () => {
 };
 async function checkNote() {
   const m = mark;
-  if (m && m.id) await highlight(m.text, m.id, $("nmarked"), $("nplay"));
+  if (m && m.done) await highlight(m.text, m.k, $("nmarked"), $("nplay"));
 }
 $("close").onclick = () => $("editor").close();
 $("editor").oncancel = (e) => {
@@ -381,6 +489,7 @@ $("editor").oncancel = (e) => {
 $("editor").onclose = () => {
   $("nplay").pause();
   tidy();
+  save();
   picture.close();
   photo = mark = null;
   $("notebox").hidden = true;
@@ -390,6 +499,17 @@ $("editor").onclose = () => {
 function changed() {
   $("checked").checked = false;
   ok();
+  save();
+}
+async function small(blob) {
+  const image = await createImageBitmap(blob),
+    c = el("canvas"),
+    k = Math.min(1, 320 / Math.max(image.width, image.height));
+  c.width = Math.max(1, image.width * k);
+  c.height = Math.max(1, image.height * k);
+  c.getContext("2d").drawImage(image, 0, 0, c.width, c.height);
+  image.close();
+  return c;
 }
 async function addPhotos(input) {
   const files = [...input.files];
@@ -407,14 +527,10 @@ async function addPhotos(input) {
       // Read it now: a phone may take the file away later
       const blob = new Blob([await f.arrayBuffer()], { type: f.type });
       if (!/^image\/(jpeg|png)$/.test(f.type)) throw Error();
-      const image = await createImageBitmap(blob),
-        small = el("canvas"),
-        k = Math.min(1, 320 / Math.max(image.width, image.height));
-      small.width = Math.max(1, image.width * k);
-      small.height = Math.max(1, image.height * k);
-      small.getContext("2d").drawImage(image, 0, 0, small.width, small.height);
-      image.close();
-      photos.push({ blob, small, marks: [] });
+      const n = free(photos.map((p) => p.n));
+      photos.push({ n, blob, small: await small(blob), marks: [], sent: false });
+      photos.sort((a, b) => a.n - b.n);
+      changed();
     } catch (e) {
       fail("A photo can't be read. Use a JPEG or PNG file.");
     }
@@ -440,15 +556,11 @@ for (const i of ["play2", "nplay"])
   };
 // Show the text with the words to check. Tapping one plays it. Returns the answer of
 // the server, or nothing if the text has changed since
-async function highlight(text, id, m, player) {
+async function highlight(text, recording, m, player) {
   const now = (m.asked = {});
   let r;
   try {
-    r = await api("api/check", {
-      method: "POST",
-      headers: H,
-      body: JSON.stringify({ text, id }),
-    });
+    r = await api("/api/check", post({ text, id, recording }));
   } catch (e) {
     fail(e.message);
     return;
@@ -479,7 +591,7 @@ async function highlight(text, id, m, player) {
   return r;
 }
 async function check() {
-  const r = await highlight($("text").value, id, $("marked"), $("play2"));
+  const r = await highlight($("text").value, 0, $("marked"), $("play2"));
   if (!r) return;
   $("tap").hidden = !r.flags.some((f) => f[3]);
   $("draft").replaceChildren();
@@ -490,8 +602,7 @@ async function check() {
   }
 }
 $("text").oninput = () => {
-  $("checked").checked = false;
-  ok();
+  changed();
   clearTimeout(checking);
   checking = setTimeout(check, 400);
 };
@@ -503,44 +614,36 @@ const ok = () =>
     $("speaker").value.trim() &&
     $("reviewer").value.trim()
   ));
-for (const i of ["speaker", "reviewer", "checked"]) $(i).oninput = ok;
+for (const i of ["reviewer", "checked"]) $(i).oninput = ok;
+$("speaker").oninput = () => {
+  ok();
+  save();
+};
 $("seal").onclick = async () => {
   fail("");
-  const body = JSON.stringify({
-    text: $("text").value,
-    speaker: $("speaker").value,
-    reviewer: $("reviewer").value,
-    checked: $("checked").checked,
-    consent: $("consent").checked,
-    photos: photos.length,
-    notes: photos.flatMap((p, i) =>
-      p.marks.map((m) => ({
-        draft: m.id,
-        photo: i + 1,
-        ...m.box,
-        text: m.text,
-      })),
-    ),
-  });
   busy(true);
   try {
-    for (const [i, p] of photos.entries())
-      await api("api/statements/" + id + "/photos/" + (i + 1), {
-        method: "POST",
-        headers: { "X-Statement": "1", "Content-Type": p.blob.type },
-        body: p.blob,
-      });
-    const r = await api("api/statements/" + id + "/seal", {
-      method: "POST",
-      headers: H,
-      body,
-    });
+    await flush();
+    const r = await api(
+      `/api/drafts/${id}/seal`,
+      post({
+        writer,
+        work: work(),
+        checked: $("checked").checked,
+        reviewer: $("reviewer").value,
+      }),
+    );
+    stopped = true;
+    dirty = false;
+    id = null;
+    history.replaceState(null, "", "/");
+    $("saved").hidden = true;
     $("s0").hidden = true;
     $("s2").hidden = $("s3").hidden = true;
     $("s4").hidden = false;
     $("done").textContent = "Saved as " + r.id;
     $("hash").textContent = "Seal: " + r.hash;
-    $("open").href = "report/" + r.id;
+    $("open").href = "/report/" + r.id;
     $("s4").scrollIntoView();
     list();
   } catch (e) {
@@ -552,18 +655,153 @@ $("seal").onclick = async () => {
 function busy(on) {
   sealing = on;
   $("seal").textContent = on ? "Sealing" : "Seal statement";
-  for (const i of ["text", "speaker", "reviewer", "checked", "drop"])
+  for (const i of ["text", "speaker", "reviewer", "checked", "drop", "later"])
     $(i).disabled = on;
   showPhotos();
   ok();
 }
 $("next").onclick = () => location.reload();
-$("drop").onclick = () => {
-  if (confirm("Discard the photos, the recordings and the text?")) location.reload();
+$("later").onclick = async () => {
+  try {
+    await flush();
+    history.replaceState(null, "", "/");
+    location.reload();
+  } catch (e) {
+    fail(e.message);
+  }
 };
+async function remove(which) {
+  if (!confirm("Delete the photos, the recordings and the text?")) return false;
+  try {
+    await api("/api/drafts/" + which, { method: "DELETE", headers: H });
+    return true;
+  } catch (e) {
+    fail(e.message);
+  }
+}
+$("drop").onclick = async () => {
+  if (!(await remove(id))) return;
+  stopped = true;
+  dirty = false;
+  history.replaceState(null, "", "/");
+  location.reload();
+};
+$("logout").onclick = async () => {
+  try {
+    if (id && !stopped) await flush();
+    await api("/logout", { method: "POST", headers: H });
+    dirty = false;
+    history.replaceState(null, "", "/");
+    location.reload();
+  } catch (e) {
+    fail(e.message);
+  }
+};
+// Go on with a statement that was not finished
+async function resume(which) {
+  const base = "/api/drafts/" + which,
+    r = await api(base + "/open", post({ writer })),
+    w = r.work;
+  // Nothing may be saved before all of it is here
+  const files = [];
+  for (const n of w.photos) {
+    const file = await fetch(`${base}/photos/${n}`);
+    if (!file.ok) throw Error("A photo did not arrive. Reload the page.");
+    files.push([n, await file.blob()]);
+  }
+  const shown = [];
+  for (const [n, blob] of files)
+    shown.push({
+      n,
+      blob,
+      small: await small(blob),
+      sent: true,
+      marks: w.notes
+        .filter((m) => m.photo === n)
+        .map(({ recording: k, text, x, y, width, height }) => ({
+          box: { x, y, width, height },
+          k,
+          text,
+          done: true,
+          url: `${base}/recordings/${k}`,
+        })),
+    });
+  photos.push(...shown);
+  id = which;
+  history.replaceState(null, "", "#" + id);
+  $("unfinished").hidden = true;
+  $("text").value = w.text || (r.spoken ? r.spoken.text : "");
+  $("speaker").value = w.speaker;
+  $("consent").checked = w.consent;
+  consented("consent");
+  showPhotos();
+  if (r.recorded) {
+    $("play1").src = $("play2").src = base + "/recordings/0";
+    if (r.spoken) showText(r.spoken);
+    else $("ready").hidden = false;
+  }
+  state("This statement was not finished. Go on where you stopped.");
+}
+async function unfinished() {
+  const r = await api("/api/drafts");
+  $("days").textContent = r.days;
+  $("drafts").replaceChildren(
+    ...r.drafts.map((d) => {
+      const li = el("li"),
+        row = el("div", "row"),
+        go = el("button", "", "Continue"),
+        no = el("button", "plain", "Delete");
+      li.append(
+        el("b", "", d.speaker || "No speaker yet"),
+        el(
+          "div",
+          "soft",
+          "Last changed " +
+            new Date(d.changed).toLocaleString() +
+            (d.photos ? `, ${d.photos} photo${d.photos > 1 ? "s" : ""}` : ""),
+        ),
+      );
+      go.onclick = async () => {
+        go.disabled = true;
+        try {
+          await resume(d.id);
+        } catch (e) {
+          fail(e.message);
+        }
+      };
+      no.onclick = async () => {
+        if (await remove(d.id)) unfinished();
+      };
+      row.append(go, no);
+      li.append(row);
+      return li;
+    }),
+  );
+  $("unfinished").hidden = !r.drafts.length || !!id;
+}
 async function setup() {
   try {
-    const r = await api("api/setup");
+    const r = await api("/api/setup");
+    $("me").hidden = !r.login;
+    $("who").textContent = r.name;
+    $("people").hidden = r.role !== "manager";
+    $("find").hidden = r.role === "recorder";
+    if (r.login) {
+      $("reviewer").value = r.name;
+      $("reviewer").readOnly = true;
+      $("mine").hidden = false;
+    }
+    if (r.backup) {
+      const b = $("backup"),
+        at = r.backup.at && new Date(r.backup.at * 1000).toLocaleString();
+      b.className = r.backup.problem ? "bad" : "soft";
+      b.textContent = r.backup.problem
+        ? "The backup does not work. " + r.backup.problem
+        : at
+          ? "Last backup: " + at + "."
+          : "The first backup has not finished yet.";
+      b.hidden = false;
+    }
     $("demo").hidden = !r.choices.some((c) => c.model === "demo");
     $("model").replaceChildren(
       ...r.choices.map((c) => {
@@ -592,7 +830,7 @@ $("model").onchange = () => {
 };
 async function list() {
   try {
-    const r = await api("api/statements"),
+    const r = await api("/api/statements"),
       s = $("state");
     s.className = r.problems.length
       ? "bad"
@@ -614,7 +852,7 @@ async function list() {
       ...r.statements.map((x) => {
         const li = el("li"),
           a = el("a", "", x.speaker);
-        a.href = "report/" + x.id;
+        a.href = "/report/" + x.id;
         a.target = "_blank";
         a.rel = "noopener";
         li.append(
@@ -639,5 +877,21 @@ async function list() {
     fail(e.message);
   }
 }
+async function open() {
+  const which = location.hash.slice(1);
+  try {
+    if (which) await resume(which);
+  } catch (e) {
+    // Sealed or deleted since, or someone else has logged in
+    if (e.status !== 400) fail(e.message);
+    else history.replaceState(null, "", "/");
+  }
+  try {
+    await unfinished();
+  } catch (e) {
+    fail(e.message);
+  }
+}
 setup();
 list();
+open();

@@ -2,15 +2,43 @@
 <html lang="en">
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width" />
   <title>Incident statements</title
-  ><link rel="icon" href="icon.svg" /><link rel="stylesheet" href="style.css" />
+  ><link rel="icon" href="/icon.svg" /><link rel="stylesheet" href="/style.css" />
   <main>
     <h1>Incident statements</h1>
-    <form id="f">
-      <label for="c">Access code</label
-      ><input type="text" id="c" autocomplete="off" autocapitalize="none" />
+    <form id="f" data-to="/login">
+      <label for="login">Login</label
+      ><input
+        type="text"
+        id="login"
+        autocomplete="username"
+        autocapitalize="none"
+        spellcheck="false"
+        required
+      />
+      <label for="password">Password</label
+      ><input
+        type="password"
+        id="password"
+        autocomplete="current-password"
+        required
+      />
+      <label class="tick"
+        ><input type="checkbox" id="change" /><span
+          >Change my password</span
+        ></label
+      >
+      <div id="new" hidden>
+        <label for="new_password">New password, at least 10 characters</label
+        ><input type="password" id="new_password" autocomplete="new-password" />
+        <label for="repeat">New password again</label
+        ><input type="password" id="repeat" autocomplete="new-password" />
+      </div>
       <p id="m" class="bad" role="alert"></p>
-      <button>Open</button>
+      <button>Log in</button>
     </form>
+    <p class="soft">
+      Forgot it, or no login yet? Ask the manager on your site.
+    </p>
   </main>
-  <script src="login.js"></script>
+  <script src="/login.js"></script>
 </html>

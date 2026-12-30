@@ -1,15 +1,17 @@
 # User guide
 
-How to take a spoken incident statement on a tablet. The last part,
-[Looking after the box](#looking-after-the-box), is for the person who runs the system.
+How to take a spoken incident statement on a tablet. [Manage people](#manage-people) is for
+managers, and [Looking after the box](#looking-after-the-box) for the person who runs the
+system.
 
 The people, incidents and photos in the pictures are invented.
 
 **Contents:** [The short version](#the-short-version) ·
-[First time on a tablet](#first-time-on-a-tablet) · [1. Add photos](#1-add-photos) ·
+[Log in](#log-in) · [1. Add photos](#1-add-photos) ·
 [2. Record](#2-record) · [3. Correct the text](#3-correct-the-text) ·
 [4. Sign and seal](#4-sign-and-seal) · [5. Read a report](#5-read-a-report) ·
-[6. Search](#6-search) · [If something goes wrong](#if-something-goes-wrong) ·
+[6. Search](#6-search) · [Finish later](#finish-later) ·
+[Manage people](#manage-people) · [If something goes wrong](#if-something-goes-wrong) ·
 [Looking after the box](#looking-after-the-box)
 
 ## The short version
@@ -19,26 +21,35 @@ The people, incidents and photos in the pictures are invented.
 3. Record what happened. Up to 5 minutes.
 4. Listen again and fix every wrong word, in the photo notes too. Check **no / not** and
    the numbers first.
-5. Enter both names and seal.
+5. Enter the speaker's name and seal. Your own name comes from your login.
 
-**Do not reload or close the page before you seal.** The page can't open an unfinished
-statement again, so you would have to start over.
+Your work is saved on the box as you go. You can [finish it later](#finish-later).
 
 First help anyone who is hurt and follow the site's emergency procedure. This app does
 not alert anyone.
 
-## First time on a tablet
+## Log in
 
-![The login page with the access code](images/login.png)
+![The login page, choosing a new password](images/login.png)
 
 1. Open the address you were given, such as `https://192.168.1.20:8443`.
 2. The browser may warn that the connection is not private. Ask the person who runs the
    system whether this is expected on your site before you continue.
-3. Enter the access code and press **Open**. The tablet stays logged in for a year.
+3. Enter your login and password. The first time, use the password your manager gave you.
+   It works once, and the page asks you to choose your own.
 4. When you record for the first time, the browser asks for the microphone. Allow it.
 
-Anyone who can use a logged-in tablet can open every sealed statement, with its voice
-and photos. Lock the screen when you put it down.
+**Never share your login.** Every statement you seal carries your name, and the name can't be
+typed or changed. Press **Log out** before you hand the tablet to someone else. A tablet
+that isn't used for an hour logs out by itself, and every login ends after 12 hours.
+
+What you can do depends on your role:
+
+| Role | Can do |
+| --- | --- |
+| Recorder | Take statements, and open the ones they sealed themselves |
+| Investigator | Also open and search all statements |
+| Manager | Also add people, change roles and see the backup |
 
 ## 1. Add photos
 
@@ -51,8 +62,8 @@ together. To talk about one photo, or a part of it, see below.
    the tablet. JPEG and PNG work, up to 10 photos of 25 MB each.
 2. Press **Remove** to take a photo off again.
 
-- **Take the photos before you record.** On some tablets, opening the camera can reload
-  the page, and everything on it would be lost.
+- On some tablets, opening the camera can reload the page. What you did before is still
+  there, but you may have to take that photo again.
 - Only take photos where it is safe and the site allows it. In hazardous areas an
   ordinary tablet or phone may be forbidden.
 - Leave out people's faces and injuries unless the investigation needs them.
@@ -100,6 +111,8 @@ For good text:
 - Let one person speak at a time.
 - Let them use their own words. Don't suggest answers.
 - Recording stops at 5 minutes. For a longer account, make several statements.
+- Don't reload the page **while** you record. A recording is saved when you press **Stop
+  recording**.
 
 **Use an audio file** takes a recording made on another device, also up to 5 minutes.
 
@@ -128,7 +141,8 @@ investigator decides.
 
 ![The Sign and seal screen with both names filled in](images/seal.png)
 
-1. Enter the name of the **speaker** and of the person who **checked** the text.
+1. Enter the name of the **speaker**. **Checked by** is the person who is logged in. If
+   someone else checks the text, take the statement with their login.
 2. Let the speaker read the text, or read it to them.
 3. Tick the box when the whole text and the photo notes have been compared with the
    recordings. If you change the text after that, the tick goes away: compare again.
@@ -137,23 +151,25 @@ investigator decides.
 **A sealed statement can't be edited.** If you find a mistake later, record a new
 statement and say which one it corrects.
 
-**Start over** discards the photos, the notes, the recording and the text. The box
-deletes its copy after 7 days.
+**Delete** removes the photos, the notes, the recording and the text from the box at once.
 
 ![A sealed statement with its number, and the list of sealed statements](images/sealed.png)
 
-After sealing you see the statement's number, such as `20261229-36747712`. Write it in
+After sealing you see the statement's number, such as `20261230-bd4d3288`. Write it in
 the incident report. Then press **Open report** or **New statement**.
 
 ## 5. Read a report
 
 Sealed statements are listed at the bottom of the first page. Tap a name to open one.
+Recorders see only the ones they sealed.
 
 ![A report with the recording, the text, the photos, the ICAM draft and the corrections](images/report.png)
 
 - **Evidence check passed** means that the recording, the photos and their notes, the text
   and the names are the same as when they were sealed. It does not mean that the statement
-  is true, or prove who typed the names.
+  is true, or prove who the speaker was.
+- **Checked by** shows the login that sealed it. Statements from before there were logins
+  only have the name that was typed.
 - **Corrections to the machine text** shows what people changed: removed words are
   crossed out and added words are underlined.
 - Each photo shows its numbered rectangles, with the notes and their recordings below.
@@ -165,7 +181,7 @@ anything. Tell the person who runs the system.
 
 ## 6. Search
 
-Tap **Search statements and photos** on the first page.
+Tap **Search statements and photos** on the first page. Recorders don't have this.
 
 ### With words
 
@@ -200,11 +216,49 @@ before you use it. If nothing is found, that does not prove that it never happen
 
 A new statement can be found after about a minute.
 
+## Finish later
+
+![The first page with an unfinished statement](images/unfinished.png)
+
+Photos, notes, recordings and text are saved on the box as soon as you add or change them.
+The line above the photos says so. If you reload the page, it opens the same statement again.
+
+- Press **Finish later** to stop. The statement is then under **Unfinished statements** on
+  the first page of any tablet where you log in. Press **Continue** to go on.
+- Only you can see it, not even a manager.
+- It is deleted 7 days after you began it. Only a sealed statement is evidence.
+- You must tick that you compared the text again, because that is not saved.
+- If you open it on a second tablet, the first one can't save any more.
+
+If the line says **Not saved yet**, keep the page open. It tries again every 5 seconds until
+the network is back.
+
+## Manage people
+
+![The page to add people and change their roles](images/people.png)
+
+For managers: tap **People** at the top of the first page.
+
+- **Add someone:** enter the full name, a login and a role. The page shows a password that
+  works once. Give it to them in person: it is not shown again.
+- **Someone forgot the password:** press **New password** next to their name.
+- **Someone leaves:** press **Turn off**. They are logged out at once. Their statements stay,
+  and nobody else can get their login or name.
+
+Give people the smallest role that they need. A manager can give someone a new password and
+then log in as that person, so have few managers. But have two, in case one is away.
+
 ## If something goes wrong
 
 | You see | What to do |
 | --- | --- |
-| That code is not right | Check the code with the person who runs the system. Small and capital letters are different |
+| The login or the password is not right | Small and capital letters are different in the password. Ask a manager for a new one |
+| Too many wrong tries | Wait a minute, then try again |
+| You are not logged in any more | Tap **Log in** in the message. It opens a new tab. Log in there with the same login, come back, and press the button again |
+| Not saved yet | Keep the page open. Check the tablet's Wi-Fi |
+| This statement was opened somewhere else | Go on in the other tab or tablet, or reload the page to go on here |
+| A recording has no text yet | Record it again, or remove its rectangle |
+| Your role can't do this | Ask a manager if you need another role |
 | The browser blocked the microphone | Allow the microphone for this page in the browser's settings, then try again |
 | The microphone only works over HTTPS | The address must start with `https://` |
 | No speech was heard, or no speech was found | Check that the microphone isn't covered. Record again, closer to it |
@@ -229,7 +283,7 @@ while people's memories are fresh.
 
 ## Looking after the box
 
-[Access code](#show-the-access-code) · [Is it running?](#see-whether-it-is-running) ·
+[First manager](#add-the-first-manager) · [Is it running?](#see-whether-it-is-running) ·
 [Check the evidence](#check-the-evidence) · [Back up](#back-up) ·
 [Restore](#restore-a-backup) · [Update](#update-to-a-new-version) ·
 [Settings](#change-settings) · [Models and search](#add-the-more-accurate-model) ·
@@ -239,10 +293,24 @@ Installation is in the [README](../README.md#install-on-an-edge-box). The comman
 are for a box installed that way. Run them with `sudo`, as the `voice-note` user as
 shown, so that the files keep the right owner.
 
-### Show the access code
+### Add the first manager
+
+![The page to add the first manager](images/first.png)
+
+The installer shows an access code. To see it again:
 
 ```sh
 sudo runuser -u voice-note -- voice-note code --data /var/lib/voice-note/statements
+```
+
+Open the address on a tablet, and enter the code with your name, a login and a password. After
+that the page asks everyone to log in, and [managers add the others](#manage-people). Keep the
+code secret: programs can use it to [ask questions about all statements](../README.md#api).
+
+If the only manager forgot their password, make a new one for one login:
+
+```sh
+sudo runuser -u voice-note -- voice-note password s.rahman --data /var/lib/voice-note/statements
 ```
 
 ### See whether it is running
@@ -253,8 +321,9 @@ journalctl -u voice-note --since today
 curl -k https://localhost:8443/healthz
 ```
 
-The last one answers `"ok": true`, and counts how often the speech engine and the
-search failed since the server started. A number that keeps rising usually means too
+The last one answers `"ok": true`, says whether the `backup` works (`ok`, `failed`, `waiting`
+or `off`), and counts how often the speech engine and the search failed since the server
+started. A number that keeps rising usually means too
 little memory or too little CPU time.
 
 ### Check the evidence
@@ -263,26 +332,58 @@ little memory or too little CPU time.
 sudo runuser -u voice-note -- voice-note verify --data /var/lib/voice-note/statements
 ```
 
-It answers `OK`, the number of events and the **root**, a long code that stands for the
-whole log. Copy both to another system every week, for example by email to the safety
-manager. Without that copy, nobody can notice if the newest statements are removed.
+It answers `OK`, the number of events and the **root**, a long code that stands for the whole
+log. The check alone can't notice if someone removed the newest statements or wrote a whole
+new log. For that it needs older roots from another machine. The [backup](#back-up) keeps
+them in `roots.txt` and compares them each time. To compare them yourself, use the
+independent copy:
+
+```sh
+sudo runuser -u voice-note -- voice-note verify --data /var/lib/voice-note/statements --roots roots.txt
+```
 
 If the check fails, copy the whole folder somewhere safe before you do anything else.
 Statements can still be read, but nothing can be sealed until the cause is known.
 
 ### Back up
 
-```sh
-sudo systemctl stop voice-note
-sudo sh -c 'umask 077; tar -C /var/lib/voice-note --exclude=search-1 -czf /root/voice-note-backup.tar.gz statements'
-sudo systemctl start voice-note
-```
+The box can copy everything that is sealed to a folder of another machine, by itself:
 
-Move that file to an encrypted place on another machine.
+- 10 minutes after something new at the latest, if the last copy worked;
+- with the people and the key that signs the log;
+- with a new line in `roots.txt` each time the log has grown.
 
-The folder holds voices, photos and names, the access code, and the key that signs the
-log. Without `vesdb.key` the evidence can't be checked or continued. The models and the
-folder `search-1` don't need a backup.
+It copies only what passes the evidence check. If entries were removed from the log or
+changed, it leaves the good copy as it is and says so. Unfinished statements are not copied.
+
+To turn it on:
+
+1. Connect a shared folder of another machine at `/mnt/voice-note-backup`, so that the user
+   `voice-note` can write there, and so that it is connected again after a restart of the box.
+   How depends on that machine: ask the person who runs your network.
+2. Prepare the folder. This also makes the first copy:
+
+   ```sh
+   sudo runuser -u voice-note -- voice-note backup --to /mnt/voice-note-backup --data /var/lib/voice-note/statements
+   ```
+
+   If it warns that this is the same disk, the shared folder is not connected.
+3. In `/etc/voice-note/config`, turn on `VOICE_NOTE_BACKUP`, and restart:
+
+   ```sh
+   sudo systemctl restart voice-note
+   ```
+
+4. Managers see **Last backup** on the first page, or in red what is wrong. Look a few minutes
+   later that it works.
+
+**The other machine must be encrypted and closed to others.** The folder holds voices, photos,
+names and the signing key. It is not encrypted by Voice Note.
+
+**Someone who controls the box can also write to that folder.** So let the other machine keep
+older versions of `roots.txt`, for example with snapshots, or send a copy to the safety
+manager every week. Deleted statements also leave this backup, but not the older versions
+that the other machine keeps.
 
 ### Restore a backup
 
@@ -291,17 +392,21 @@ Keep the present folder until you have checked the restored one:
 ```sh
 sudo systemctl stop voice-note
 sudo mv /var/lib/voice-note/statements /var/lib/voice-note/statements.old
-sudo tar -C /var/lib/voice-note -xzpf /root/voice-note-backup.tar.gz
-sudo runuser -u voice-note -- voice-note verify --data /var/lib/voice-note/statements
+sudo runuser -u voice-note -- voice-note restore --from /mnt/voice-note-backup --data /var/lib/voice-note/statements
 sudo systemctl start voice-note
 ```
 
-Statements sealed after the backup are not in it. The search index is made again by
-itself.
+It checks all of it, also against `roots.txt`, and answers `OK`. Statements sealed after the
+last backup are not in it. The search index is made again by itself. On a new box, install
+Voice Note first.
+
+**Try this once before you need it.** You can restore to any empty folder, such as
+`/var/lib/voice-note/test`, while the server runs. Delete that folder afterwards.
 
 ### Update to a new version
 
-1. [Make a backup](#back-up).
+1. Finish the statements that people are working on, and [make a backup](#back-up). Without a
+   backup folder, stop the server and copy `/var/lib/voice-note/statements`.
 2. In the repository, name the models you use:
 
    ```sh
@@ -312,7 +417,12 @@ itself.
 
 3. [Check the evidence](#check-the-evidence) and open a statement on a tablet.
 
-Do it when nobody is recording. Your settings, certificate and access code stay.
+Do it when nobody is recording. Your settings, certificate and people stay.
+
+**From a version before logins:** all tablets are logged out, and the old access code stops
+working. [Add the first manager](#add-the-first-manager) with the new code that the installer
+shows, and then the others. Statements that were not sealed can't be continued after the
+update. Programs that use the API need the new code.
 
 **From a version before photo notes:** the first start moves the old statements to the new
 storage by itself, after checking them. The old file `ledger.jsonl` stays: don't delete

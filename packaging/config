@@ -15,6 +15,10 @@ VOICE_NOTE_MODEL=nano
 VOICE_NOTE_THREADS=2
 VOICE_NOTE_IDLE_MINUTES=10
 
+# Keep a copy of the evidence in a folder of another machine. Connect it at this place
+# and prepare it once: see "Back up" in the user guide.
+#VOICE_NOTE_BACKUP=/mnt/voice-note-backup
+
 # Names used on this site, one per line, such as 'equipment: iron roughneck'
 #VOICE_NOTE_TERMS=/etc/voice-note/terms
 

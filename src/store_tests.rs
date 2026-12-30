@@ -1,14 +1,15 @@
 use super::*;
 use crate::ledger::tests::write as old_ledger;
 
-fn store() -> (tempfile::TempDir, Store) {
+pub fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("data")).unwrap();
     (dir, store)
 }
 
-fn draft(s: &Store, text: &str) -> String {
-    let (id, _) = s.create(b"voice").unwrap();
+const ME: (&str, &str) = ("me", "page");
+
+fn speak(s: &Store, id: &str, n: usize, text: &str) {
     let t = Transcript {
         text: text.into(),
         words: vec![Word {
@@ -18,27 +19,43 @@ fn draft(s: &Store, text: &str) -> String {
         }],
         ..Default::default()
     };
-    s.transcribed(&id, &t, 3.0, "demo").unwrap();
+    let wav = format!("voice {n}");
+    s.add_recording(id, "me", n, wav.as_bytes()).unwrap();
+    let hash = file_hash(&s.recording(id, "me", n).unwrap()).unwrap();
+    s.transcribed(id, "me", n, &t, 3.0, ("demo", &hash))
+        .unwrap();
+}
+
+fn draft(s: &Store, text: &str) -> String {
+    let id = s.create("me", "page").unwrap();
+    speak(s, &id, 0, text);
     id
 }
 
-fn plain(corrected: &str) -> Sealing<'_> {
-    Sealing {
-        corrected,
-        speaker: "A",
-        reviewer: "B",
-        photos: 0,
-        notes: &[],
+fn plain(text: &str) -> Work {
+    Work {
+        text: text.into(),
+        speaker: "A".into(),
+        consent: true,
+        ..Default::default()
     }
 }
 
-fn sealed(s: &Store, text: &str) -> String {
+fn seal(s: &Store, id: &str, work: &Work) -> Result<String> {
+    let reviewer = Reviewer {
+        name: "B",
+        login: Some("me"),
+    };
+    s.seal(id, ME, work, &reviewer)
+}
+
+pub fn sealed(s: &Store, text: &str) -> String {
     let id = draft(s, text);
-    s.seal(&id, &plain(text)).unwrap();
+    seal(s, &id, &plain(text)).unwrap();
     id
 }
 
-fn note(draft: &str, photo: usize, x: f64) -> NewNote {
+fn note(recording: usize, photo: usize, x: f64) -> NewNote {
     let area = Area {
         x,
         y: 0.2,
@@ -46,11 +63,17 @@ fn note(draft: &str, photo: usize, x: f64) -> NewNote {
         height: 0.4,
     };
     NewNote {
-        draft: draft.into(),
+        recording,
         photo,
         area,
         text: "The guard rail is missing.".into(),
     }
+}
+
+pub fn sealed_long_ago(s: &Store, text: &str) -> String {
+    let id = age(s, &draft(s, text));
+    seal(s, &id, &plain(text)).unwrap();
+    id
 }
 
 /// All bytes of the log's files, to look for words.
@@ -78,10 +101,10 @@ fn seals_once_and_reads_back() {
     let (dir, s) = store();
     let long = "The sling was not inspected. Δp ".repeat(3000);
     let id = draft(&s, &long);
-    s.seal(&id, &plain("It was not inspected. Δp")).unwrap();
-    assert!(s.seal(&id, &plain("x")).is_err());
-    assert!(s.seal("20260101-00000000", &plain("x")).is_err());
-    assert!(s.seal("../../etc", &plain("x")).is_err());
+    seal(&s, &id, &plain("It was not inspected. Δp")).unwrap();
+    assert!(seal(&s, &id, &plain("x")).is_err());
+    assert!(seal(&s, "20260101-00000000", &plain("x")).is_err());
+    assert!(seal(&s, "../../etc", &plain("x")).is_err());
     let head = s.head();
     drop(s);
     let s = Store::open(&dir.path().join("data")).unwrap();
@@ -92,59 +115,75 @@ fn seals_once_and_reads_back() {
     assert_eq!(back.corrected, "It was not inspected. Δp");
     assert_eq!(back.words.len(), 1);
     assert_eq!(back.record.speaker, "A");
+    assert_eq!(back.record.sealed_by.as_deref(), Some("me"));
+    assert_eq!(s.sealed()[0].by.as_deref(), Some("me"));
 }
 
 #[test]
 fn photos_and_their_notes_are_sealed_with_the_statement() {
     let (_dir, s) = store();
     let (jpg, png) = (b"\xff\xd8\xff one", b"\x89PNG\r\n\x1a\n two");
-    let (id, spoken) = (draft(&s, "x"), draft(&s, "guard real missing"));
-    let seal = |photos, notes: &[NewNote]| {
-        s.seal(
-            &id,
-            &Sealing {
-                photos,
-                notes,
-                ..plain("x")
-            },
-        )
+    let id = draft(&s, "x");
+    speak(&s, &id, 4, "guard real missing");
+    let with = |photos: &[usize], notes: &[NewNote]| Work {
+        photos: photos.into(),
+        notes: notes.into(),
+        ..plain("x")
     };
-    s.add_photo(&id, 1, png).unwrap();
-    s.add_photo(&id, 1, jpg).unwrap(); // sent again, now as another type
-    assert!(seal(2, &[]).is_err(), "photo 2 is missing");
-    s.add_photo(&id, 2, png).unwrap();
-    s.add_photo(&id, 3, jpg).unwrap(); // and then taken off
+    s.add_photo(&id, "me", 1, png).unwrap();
+    s.add_photo(&id, "me", 1, jpg).unwrap(); // sent again, now as another type
+    assert!(
+        seal(&s, &id, &with(&[1, 3], &[])).is_err(),
+        "photo 3 is missing"
+    );
+    s.add_photo(&id, "me", 3, png).unwrap();
+    s.add_photo(&id, "me", 2, jpg).unwrap(); // and then taken off
     for (n, data) in [(0, &jpg[..]), (MAX_PHOTOS + 1, jpg), (3, b"GIF89a")] {
-        assert!(s.add_photo(&id, n, data).is_err());
+        assert!(s.add_photo(&id, "me", n, data).is_err());
     }
-    let done = sealed(&s, "another");
     for bad in [
-        vec![note(&spoken, 3, 0.1)],
-        vec![note(&spoken, 0, 0.1)],
-        vec![note(&spoken, 1, 0.9)],
-        vec![note(&spoken, 1, f64::NAN)],
-        vec![note(&spoken, 1, 0.1), note(&spoken, 2, 0.1)],
-        vec![note(&id, 1, 0.1)],
-        vec![note(&done, 1, 0.1)],
-        vec![note("../x", 1, 0.1)],
+        vec![note(4, 2, 0.1)],
+        vec![note(4, 1, 0.9)],
+        vec![note(4, 1, f64::NAN)],
+        vec![note(4, 1, 0.1), note(4, 3, 0.1)],
+        vec![note(0, 1, 0.1)],
+        vec![note(5, 1, 0.1)],
+        vec![note(99, 1, 0.1)],
     ] {
-        assert!(seal(2, &bad).is_err());
+        assert!(seal(&s, &id, &with(&[1, 3], &bad)).is_err());
     }
-    seal(2, &[note(&spoken, 2, 0.1)]).unwrap();
+    // A recording that was replaced does not get the text of the old one
+    s.add_recording(&id, "me", 4, b"new").unwrap();
+    assert!(seal(&s, &id, &with(&[1, 3], &[note(4, 3, 0.1)])).is_err());
+    speak(&s, &id, 4, "guard real missing");
+    fs::write(s.root.join(&id).join("spoken-4.wav"), b"other").unwrap();
+    assert!(seal(&s, &id, &with(&[1, 3], &[note(4, 3, 0.1)])).is_err());
+    speak(&s, &id, 4, "guard real missing");
+    seal(&s, &id, &with(&[1, 3], &[note(4, 3, 0.1)])).unwrap();
     assert_eq!(s.verify(), [""; 0]);
-    assert!(!s.root.join(&spoken).exists());
 
     let entry = s.sealed().remove(0);
-    assert_eq!(entry.photos(), ["photo-1.jpg", "photo-2.png"]);
-    assert!(!s.root.join(&id).join("photo-3.jpg").exists());
-    assert!(s.add_photo(&id, 1, jpg).is_err(), "changed after sealing");
-    assert!(s.photo(&entry, 3).is_none() && s.note(&entry, 2).is_none());
-    let (path, kind) = s.photo(&entry, 2).unwrap();
+    assert_eq!(entry.photos(), [1, 3]);
+    let mut left: Vec<_> = fs::read_dir(s.root.join(&id))
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["audio.wav", "note-1.wav", "photo-1.jpg", "photo-3.png"]
+    );
+    assert!(
+        s.add_photo(&id, "me", 1, jpg).is_err(),
+        "changed after sealing"
+    );
+    assert!(s.photo(&entry, 2).is_none() && s.note(&entry, 2).is_none());
+    let (path, kind) = s.photo(&entry, 3).unwrap();
     assert_eq!((fs::read(path).unwrap(), kind), (png.into(), "image/png"));
 
     let back = s.load(&id).unwrap();
     assert_eq!(back.notes.len(), 1);
-    assert_eq!(back.notes[0].area, note("", 2, 0.1).area);
+    assert_eq!(back.notes[0].area, note(4, 3, 0.1).area);
     assert_eq!(back.notes[0].raw, "guard real missing");
     assert_eq!(back.texts(), [(0, "x"), (2, "The guard rail is missing.")]);
     for name in ["audio.wav", "photo-1.jpg", "note-1.wav"] {
@@ -202,12 +241,12 @@ fn a_changed_log_is_found_and_blocks_sealing() {
     fs::write(&path, forged("not safe", "now safe")).unwrap();
     let s = Store::open(&root).unwrap();
     assert!(s.problem().is_some() && !s.verify_one(&id).is_empty());
-    assert!(s.seal(&next, &plain("x")).is_err());
+    assert!(seal(&s, &next, &plain("x")).is_err());
     assert!(s.purge(Some(1)).is_err());
     drop(s);
     fs::write(&path, &good).unwrap();
     let s = Store::open(&root).unwrap();
-    s.seal(&next, &plain("x")).unwrap();
+    seal(&s, &next, &plain("x")).unwrap();
     assert_eq!(s.verify(), [""; 0]);
     drop(s);
     // Without its key the log can't be trusted or continued, but the server starts
@@ -225,8 +264,9 @@ fn a_statement_is_sealed_whole_or_not_at_all() {
     let files = ["events.log", "payloads.log", "receipts.log"];
     let before = files.map(|f| fs::metadata(log.join(f)).unwrap().len() as usize);
     let id = draft(&s, "SECRETWORD");
-    let waiting = fs::read(root.join(&id).join(DRAFT)).unwrap();
-    s.seal(&id, &plain("SECRETWORD")).unwrap();
+    let names = [PAGE, "audio.json"];
+    let waiting = names.map(|n| fs::read(root.join(&id).join(n)).unwrap());
+    seal(&s, &id, &plain("SECRETWORD")).unwrap();
     drop(s);
     let after = files.map(|f| fs::read(log.join(f)).unwrap());
     let mut cuts = 0;
@@ -235,7 +275,9 @@ fn a_statement_is_sealed_whole_or_not_at_all() {
         fs::write(log.join(files[0]), &after[0][..cut]).unwrap();
         fs::write(log.join(files[1]), &after[1]).unwrap();
         fs::write(log.join(files[2]), &after[2][..before[2]]).unwrap();
-        fs::write(root.join(&id).join(DRAFT), &waiting).unwrap();
+        for (name, data) in names.iter().zip(&waiting) {
+            fs::write(root.join(&id).join(name), data).unwrap();
+        }
         let s = Store::open(&root).unwrap();
         assert_eq!(s.problem(), None, "cut at {cut}");
         let there = s.sealed().iter().any(|e| e.id == id);
@@ -243,7 +285,7 @@ fn a_statement_is_sealed_whole_or_not_at_all() {
             whole += 1;
         } else {
             assert!(!contains(&on_disk(&s), "SECRETWORD"), "words were left");
-            s.seal(&id, &plain("again")).unwrap();
+            seal(&s, &id, &plain("again")).unwrap();
         }
         assert_eq!(s.sealed().len(), 2);
         assert_eq!(s.load(&first).unwrap().corrected, "one");
@@ -258,18 +300,15 @@ fn a_statement_is_sealed_whole_or_not_at_all() {
 fn old_statements_are_erased_and_the_log_still_verifies() {
     let (dir, s) = store();
     let old = age(&s, &draft(&s, "SECRETWORD"));
-    let spoken = draft(&s, "SECRETNOTE");
-    s.add_photo(&old, 1, b"\xff\xd8\xff one").unwrap();
-    s.seal(
-        &old,
-        &Sealing {
-            photos: 1,
-            notes: &[note(&spoken, 1, 0.1)],
-            speaker: "SECRETNAME",
-            ..plain("SECRETWORD")
-        },
-    )
-    .unwrap();
+    speak(&s, &old, 1, "SECRETNOTE");
+    s.add_photo(&old, "me", 1, b"\xff\xd8\xff one").unwrap();
+    let work = Work {
+        photos: vec![1],
+        notes: vec![note(1, 1, 0.1)],
+        speaker: "SECRETNAME".into(),
+        ..plain("SECRETWORD")
+    };
+    seal(&s, &old, &work).unwrap();
     let keep = sealed(&s, "keep");
     let forgotten = age(&s, &draft(&s, "forgotten"));
     let waiting = draft(&s, "waiting");
@@ -291,7 +330,7 @@ fn old_statements_are_erased_and_the_log_still_verifies() {
     assert_eq!(left, [keep]);
     // It can't be sealed again under its old number
     fs::create_dir(s.root.join(&old)).unwrap();
-    assert!(s.seal(&old, &plain("x")).is_err());
+    assert!(seal(&s, &old, &plain("x")).is_err());
     assert_eq!(s.purge(Some(60)).unwrap(), 0);
     assert!(!s.root.join(&old).exists());
 }
@@ -379,8 +418,52 @@ fn moves_statements_from_the_old_ledger() {
         assert_eq!(s.verify_one(one), [""; 0]);
         assert_eq!(s.verify().len(), 1, "the old change is hidden");
         fs::create_dir_all(root.join(gone)).unwrap();
-        assert!(s.seal(gone, &plain("x")).is_err());
+        assert!(seal(&s, gone, &plain("x")).is_err());
         let now = s.head();
         assert_eq!(*head.get_or_insert(now.clone()), now, "moved twice");
     }
+}
+
+#[test]
+fn a_draft_is_kept_for_its_owner() {
+    let (dir, s) = store();
+    let id = draft(&s, "it fell");
+    s.create("me", "page").unwrap(); // nothing arrived
+    s.add_photo(&id, "me", 2, b"\xff\xd8\xff one").unwrap();
+    let work = Work {
+        photos: vec![2],
+        speaker: "J".into(),
+        ..plain("It fell.")
+    };
+    s.save(&id, "me", "page", work.clone()).unwrap();
+    for bad in [vec![2, 2], vec![0], vec![11]] {
+        let photos = Work {
+            photos: bad,
+            ..plain("x")
+        };
+        assert!(s.save(&id, "me", "page", photos).is_err());
+    }
+    drop(s);
+    let s = Store::open(&dir.path().join("data")).unwrap();
+    let list = s.drafts("me").unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].speaker.as_str(), list[0].photos), ("J", 1));
+    assert_eq!(s.spoken(&id, "me", 0).unwrap().unwrap().raw, "it fell");
+
+    // Nobody else
+    assert!(s.drafts("you").unwrap().is_empty());
+    assert!(s.open_draft(&id, "you", "p").is_err());
+    assert!(s.recording(&id, "you", 0).is_err());
+    assert!(s.draft_photo(&id, "you", 2).is_err());
+    assert!(s.save(&id, "you", "page", work.clone()).is_err());
+    assert!(s.discard(&id, "you").is_err());
+
+    // Opened in another page: the old one can't overwrite or seal it
+    let page = s.open_draft(&id, "me", "second").unwrap();
+    assert_eq!(page.work.text, "It fell.");
+    assert!(s.save(&id, "me", "page", plain("old")).is_err());
+    assert!(seal(&s, &id, &work).is_err());
+    s.save(&id, "me", "second", work).unwrap();
+    s.discard(&id, "me").unwrap();
+    assert!(s.drafts("me").unwrap().is_empty() && !s.root.join(&id).exists());
 }

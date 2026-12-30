@@ -5,6 +5,10 @@
 //! and the photos, and the log holds their SHA-256. Deleting old content erases the
 //! words in the log and the files, while every signature stays valid.
 //!
+//! Until it is sealed, a statement is a draft: the same folder, with `page.json` for what
+//! was typed and marked. So it is still there after a reload, a lost connection or a
+//! restart. Only the person who began it can go on with it.
+//!
 //! A power cut can leave only the first events of a statement in the log. So the event
 //! `statement-sealed` comes last, and only that one makes a statement count. See
 //! `proofs/sealing.lean`.
@@ -29,14 +33,15 @@ use vesdb_core::crypto::HybridKey;
 use vesdb_core::encoding::commitment;
 use vesdb_store::{Candidate, ReadOptions, StoreConfig, StoreError};
 
-const DRAFT: &str = "draft.json";
+/// What makes a folder a draft.
+const PAGE: &str = "page.json";
 const OLD_LEDGER: &str = "ledger.jsonl";
 /// Photos of one statement, at most.
 pub const MAX_PHOTOS: usize = 10;
 /// Spoken notes on the photos of one statement, at most.
 pub const MAX_NOTES: usize = 20;
-/// Recordings that were never sealed are deleted after this many days.
-const DRAFT_DAYS: u64 = 7;
+/// Drafts are deleted this many days after they were begun.
+pub const DRAFT_DAYS: u64 = 7;
 
 // The types of the events, in the order of a statement. Vesdb accepts 64 KB in one.
 const TRANSCRIBED: &str = "ai.innoura.voice-note.text-transcribed";
@@ -47,18 +52,89 @@ const SEALED: &str = "ai.innoura.voice-note.statement-sealed";
 /// About statements from before Vesdb.
 const PURGED: &str = "ai.innoura.voice-note.statement-purged";
 const IMPORTED: &str = "ai.innoura.voice-note.ledger-imported";
+/// The files of the log, in the order to copy them while it can grow.
+pub const LOG_FILES: [&str; 4] = [
+    "events.log",
+    "payloads.log",
+    "receipts.log",
+    "checkpoints.log",
+];
 const PIECE: usize = 30_000;
 const WORDS: usize = 300;
 
-/// What is known before the statement is sealed.
+/// The machine's text for one recording of a draft.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Draft {
+pub struct Spoken {
+    /// SHA-256 of the recording it was made from.
+    audio: String,
     pub seconds: f64,
     pub model: String,
     pub words: Vec<Word>,
     pub notices: Vec<String>,
-    #[serde(default)]
     pub raw: String,
+}
+
+/// What a person typed and marked on the page.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Work {
+    pub text: String,
+    pub speaker: String,
+    pub consent: bool,
+    /// The numbers of the photos that belong to the statement.
+    #[serde(default)]
+    pub photos: Vec<usize>,
+    #[serde(default)]
+    pub notes: Vec<NewNote>,
+}
+
+impl Work {
+    fn check(&self) -> Result<(), UserError> {
+        // Five minutes of speech is about 5,000 bytes
+        if self.text.len() > 20_000 || self.speaker.len() > 500 {
+            user("The text is too long.")?;
+        }
+        let photos: HashSet<_> = self.photos.iter().collect();
+        if photos.len() != self.photos.len()
+            || !self.photos.iter().all(|n| (1..=MAX_PHOTOS).contains(n))
+        {
+            user("Unknown photo.")?;
+        }
+        if self.notes.len() > MAX_NOTES {
+            user(format!("A statement can have {MAX_NOTES} photo notes."))?;
+        }
+        let mut used = HashSet::new();
+        for n in &self.notes {
+            if !photos.contains(&n.photo) || !n.area.is_valid() {
+                user("A photo note does not belong to a photo.")?;
+            }
+            if !(1..=MAX_NOTES).contains(&n.recording) || !used.insert(n.recording) {
+                user("Two photo notes have the same recording.")?;
+            }
+            if n.text.len() > 20_000 {
+                user("A photo note is too long.")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A draft on disk, in `page.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Page {
+    /// The login of the person who began it.
+    owner: String,
+    /// The browser page that has it open. An older one can't overwrite its work.
+    writer: String,
+    pub changed: String,
+    pub work: Work,
+}
+
+/// A draft in the list of its owner.
+pub struct Unfinished {
+    pub id: String,
+    pub changed: String,
+    pub speaker: String,
+    pub photos: usize,
 }
 
 /// The data of the event `statement-sealed`.
@@ -80,6 +156,9 @@ pub struct Record {
     /// How many events before this one belong to the statement.
     #[serde(default)]
     pub parts: u64,
+    /// The login of the reviewer. None if the server asked for no login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_by: Option<String>,
     /// The hash in the ledger that was used before Vesdb.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_ledger_hash: Option<String>,
@@ -113,24 +192,21 @@ pub struct Note {
     pub model: String,
 }
 
-/// A note on its way to be sealed. `draft` is the number of its recording.
-#[derive(Debug, Deserialize)]
+/// A note in a draft. `recording` is the number of its voice.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewNote {
-    pub draft: String,
+    pub recording: usize,
     pub photo: usize,
     #[serde(flatten)]
     pub area: Area,
     pub text: String,
 }
 
-/// What a person confirms when sealing.
-pub struct Sealing<'a> {
-    pub corrected: &'a str,
-    pub speaker: &'a str,
-    pub reviewer: &'a str,
-    /// The photos 1 to this number.
-    pub photos: usize,
-    pub notes: &'a [NewNote],
+/// Who confirms the text when sealing.
+pub struct Reviewer<'a> {
+    pub name: &'a str,
+    /// None if the server asked for no login.
+    pub login: Option<&'a str>,
 }
 
 pub struct Statement {
@@ -166,20 +242,18 @@ pub struct Entry {
     pub files: BTreeMap<String, String>,
     /// Hash of its last event in the log.
     pub hash: String,
+    /// The login of the person who sealed it.
+    pub by: Option<String>,
     event: u64,
     parts: u64,
 }
 
 impl Entry {
-    /// The names of the photos, in the order they were added.
-    pub fn photos(&self) -> Vec<&str> {
-        let mut names: Vec<(usize, &str)> = self
-            .files
-            .keys()
-            .filter_map(|k| Some((photo_number(k)?, k.as_str())))
-            .collect();
-        names.sort_unstable();
-        names.into_iter().map(|(_, name)| name).collect()
+    /// The numbers of the photos. One that was taken off leaves a gap.
+    pub fn photos(&self) -> Vec<usize> {
+        let mut numbers: Vec<usize> = self.files.keys().filter_map(|k| photo_number(k)).collect();
+        numbers.sort_unstable();
+        numbers
     }
 }
 
@@ -208,9 +282,39 @@ pub fn random_hex(bytes: usize) -> String {
     hex(&b)
 }
 
+/// The names of recording `n` of a draft and of its text. 0 is the statement, and the
+/// others are photo notes.
+fn recording_names(n: usize) -> Result<(String, String), UserError> {
+    match n {
+        0 => Ok(("audio.wav".into(), "audio.json".into())),
+        1..=MAX_NOTES => Ok((format!("spoken-{n}.wav"), format!("spoken-{n}.json"))),
+        _ => user("Unknown recording."),
+    }
+}
+
+/// Make or replace a file that only this user can read.
+pub fn private_file(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = File::options();
+    options.write(true).create(true).truncate(true).mode(0o600);
+    options.open(path)
+}
+
+/// Replace a file so that after a power cut either the old or the new one is there.
+pub fn replace_safely(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let part = path.with_extension("part");
+    write_safely(&part, data)?;
+    fs::rename(part, path)?;
+    path.parent().map_or(Ok(()), |folder| {
+        // Some network folders can't do this
+        let _ = sync(folder);
+        Ok(())
+    })
+}
+
 /// Write a file so that it survives a power cut once this returns.
 fn write_safely(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let mut f = File::create(path)?;
+    let mut f = private_file(path)?;
     f.write_all(data)?;
     f.sync_all()
 }
@@ -283,12 +387,7 @@ impl Copy {
     fn new(root: &Path) -> Result<Self> {
         let copy = Self(root.join(format!("copy-{}", random_hex(4))));
         fs::create_dir(&copy.0)?;
-        for name in [
-            "events.log",
-            "payloads.log",
-            "receipts.log",
-            "checkpoints.log",
-        ] {
+        for name in LOG_FILES {
             fs::copy(root.join("vesdb").join(name), copy.0.join(name))
                 .with_context(|| format!("can't copy {name}"))?;
         }
@@ -408,6 +507,7 @@ fn entry(record: Record, event: u64, hash: String) -> Entry {
         id: record.id,
         time: record.sealed_at,
         files: record.files,
+        by: record.sealed_by,
         hash,
         event,
         parts: record.parts,
@@ -578,6 +678,7 @@ impl Store {
                 icam_draft: Vec::new(),
                 files: BTreeMap::new(),
                 parts: 0,
+                sealed_by: None,
                 old_ledger_hash: None,
             });
             record.id.clone_from(&line.id);
@@ -624,60 +725,149 @@ impl Store {
         Ok(())
     }
 
-    /// Keep a recording while it is transcribed and corrected.
-    pub fn create(&self, wav: &[u8]) -> Result<(String, PathBuf)> {
+    /// Begin a statement. `writer` is the browser page that it is open in.
+    pub fn create(&self, owner: &str, writer: &str) -> Result<String> {
         let id = format!("{}-{}", Local::now().format("%Y%m%d"), random_hex(4));
         let folder = self.folder(&id)?;
         fs::create_dir(&folder)?;
-        let audio = folder.join("audio.wav");
-        if let Err(e) = write_safely(&audio, wav) {
-            self.discard(&id);
+        let page = Page {
+            owner: owner.into(),
+            writer: writer.into(),
+            changed: Local::now().to_rfc3339_opts(SecondsFormat::Secs, false),
+            work: Work::default(),
+        };
+        if let Err(e) = replace_safely(&folder.join(PAGE), &serde_json::to_vec(&page)?) {
+            let _ = fs::remove_dir_all(folder);
             return Err(e.into());
         }
-        Ok((id, audio))
+        Ok(id)
     }
 
-    pub fn discard(&self, id: &str) {
-        if let Ok(folder) = self.folder(id) {
-            let _ = fs::remove_dir_all(folder);
+    /// The folder and page of a statement that this person can still change.
+    fn unsealed(&self, log: &Log, id: &str, owner: &str) -> Result<(PathBuf, Page)> {
+        let folder = self.folder(id)?;
+        if log.knows(id) {
+            user("This statement is already sealed.")?;
         }
+        let missing = || UserError("This statement is not waiting to be sealed.".into());
+        let data = fs::read(folder.join(PAGE)).map_err(|_| missing())?;
+        let page: Page = serde_json::from_slice(&data)?;
+        if page.owner != owner {
+            return Err(missing().into());
+        }
+        Ok((folder, page))
     }
 
-    pub fn transcribed(&self, id: &str, t: &Transcript, seconds: f64, model: &str) -> Result<()> {
-        let draft = Draft {
+    /// The unfinished statements of a person, the latest first.
+    pub fn drafts(&self, owner: &str) -> Result<Vec<Unfinished>> {
+        let log = self.log();
+        let known: HashSet<&str> = log.sealed.iter().map(|e| e.id.as_str()).collect();
+        let mut found = Vec::new();
+        for item in fs::read_dir(&self.root)? {
+            let id = item?.file_name().to_string_lossy().into_owned();
+            if !is_id(&id) || known.contains(id.as_str()) {
+                continue;
+            }
+            let Ok((folder, page)) = self.unsealed(&log, &id, owner) else {
+                continue;
+            };
+            // Begun, but nothing arrived
+            if page.work.photos.is_empty() && !folder.join("audio.wav").exists() {
+                continue;
+            }
+            found.push(Unfinished {
+                id,
+                changed: page.changed,
+                speaker: page.work.speaker,
+                photos: page.work.photos.len(),
+            });
+        }
+        found.sort_by(|a, b| b.changed.cmp(&a.changed));
+        Ok(found)
+    }
+
+    /// Go on with a draft in another browser page.
+    pub fn open_draft(&self, id: &str, owner: &str, writer: &str) -> Result<Page> {
+        let log = self.log();
+        let (folder, mut page) = self.unsealed(&log, id, owner)?;
+        page.writer = writer.into();
+        replace_safely(&folder.join(PAGE), &serde_json::to_vec(&page)?)?;
+        Ok(page)
+    }
+
+    pub fn save(&self, id: &str, owner: &str, writer: &str, work: Work) -> Result<()> {
+        work.check()?;
+        let log = self.log();
+        let (folder, mut page) = self.unsealed(&log, id, owner)?;
+        check_writer(&page, writer)?;
+        page.work = work;
+        page.changed = Local::now().to_rfc3339_opts(SecondsFormat::Secs, false);
+        replace_safely(&folder.join(PAGE), &serde_json::to_vec(&page)?)?;
+        Ok(())
+    }
+
+    pub fn discard(&self, id: &str, owner: &str) -> Result<()> {
+        let log = self.log();
+        let (folder, _) = self.unsealed(&log, id, owner)?;
+        fs::remove_dir_all(folder)?;
+        Ok(())
+    }
+
+    /// Keep a recording. The text of an older one no longer fits.
+    pub fn add_recording(&self, id: &str, owner: &str, n: usize, wav: &[u8]) -> Result<()> {
+        let (audio, text) = recording_names(n)?;
+        let log = self.log();
+        let (folder, _) = self.unsealed(&log, id, owner)?;
+        let _ = fs::remove_file(folder.join(text));
+        replace_safely(&folder.join(audio), wav)?;
+        Ok(())
+    }
+
+    /// A recording of a draft.
+    pub fn recording(&self, id: &str, owner: &str, n: usize) -> Result<PathBuf> {
+        let log = self.log();
+        let (folder, _) = self.unsealed(&log, id, owner)?;
+        let path = folder.join(recording_names(n)?.0);
+        if !path.exists() {
+            user("Unknown recording.")?;
+        }
+        Ok(path)
+    }
+
+    pub fn transcribed(
+        &self,
+        id: &str,
+        owner: &str,
+        n: usize,
+        t: &Transcript,
+        seconds: f64,
+        (model, audio): (&str, &str),
+    ) -> Result<()> {
+        let spoken = Spoken {
+            audio: audio.into(),
             seconds: (seconds * 10.0).round() / 10.0,
             model: model.into(),
             words: t.words.clone(),
             notices: t.notices.clone(),
             raw: t.text.clone(),
         };
-        write_safely(&self.folder(id)?.join(DRAFT), &serde_json::to_vec(&draft)?)?;
+        let log = self.log();
+        let (folder, _) = self.unsealed(&log, id, owner)?;
+        let path = folder.join(recording_names(n)?.1);
+        replace_safely(&path, &serde_json::to_vec(&spoken)?)?;
         Ok(())
     }
 
-    pub fn draft(&self, id: &str) -> Result<Draft> {
-        let folder = self.folder(id)?;
-        let data = fs::read(folder.join(DRAFT))
-            .map_err(|_| UserError("This statement is not waiting to be sealed.".into()))?;
-        let mut draft: Draft = serde_json::from_slice(&data)?;
-        if let Ok(raw) = fs::read_to_string(folder.join("raw.txt")) {
-            draft.raw = raw; // recorded before an update to this version
-        }
-        Ok(draft)
-    }
-
-    /// The folder and draft of a statement that can still change.
-    fn unsealed(&self, log: &Log, id: &str) -> Result<(PathBuf, Draft)> {
-        let folder = self.folder(id)?;
-        if log.knows(id) {
-            user("This statement is already sealed.")?;
-        }
-        Ok((folder, self.draft(id)?))
+    /// The machine's text for a recording of a draft, if it is there.
+    pub fn spoken(&self, id: &str, owner: &str, n: usize) -> Result<Option<Spoken>> {
+        let log = self.log();
+        let (folder, _) = self.unsealed(&log, id, owner)?;
+        read_spoken(&folder, n)
     }
 
     /// Keep photo `n` until the statement is sealed. The bytes stay as the camera made
     /// them. Sending it again replaces it, so that a tablet can safely try again.
-    pub fn add_photo(&self, id: &str, n: usize, data: &[u8]) -> Result<()> {
+    pub fn add_photo(&self, id: &str, owner: &str, n: usize, data: &[u8]) -> Result<()> {
         if !(1..=MAX_PHOTOS).contains(&n) {
             user(format!("A statement can have {MAX_PHOTOS} photos."))?;
         }
@@ -689,49 +879,87 @@ impl Store {
             return user("A photo must be a JPEG or PNG file.")?;
         };
         let log = self.log();
-        let (folder, _) = self.unsealed(&log, id)?;
-        for (name, number) in photo_files(&folder)? {
-            if number == n {
-                fs::remove_file(folder.join(name))?;
+        let (folder, _) = self.unsealed(&log, id, owner)?;
+        let name = format!("photo-{n}.{kind}");
+        replace_safely(&folder.join(&name), data)?;
+        for (other, number) in photo_files(&folder)? {
+            if number == n && other != name {
+                fs::remove_file(folder.join(other))?;
             }
         }
-        write_safely(&folder.join(format!("photo-{n}.{kind}")), data)?;
         Ok(())
+    }
+
+    /// Photo `n` of a draft, and its media type.
+    pub fn draft_photo(
+        &self,
+        id: &str,
+        owner: &str,
+        n: usize,
+    ) -> Result<Option<(PathBuf, &'static str)>> {
+        let log = self.log();
+        let (folder, _) = self.unsealed(&log, id, owner)?;
+        let found = photo_files(&folder)?.into_iter().find(|(_, k)| *k == n);
+        Ok(found.map(|(name, _)| (folder.join(&name), media_type(&name))))
     }
 
     /// Seal the statement. Returns the hash of its last event. If this fails, it can be
     /// tried again.
-    pub fn seal(&self, id: &str, s: &Sealing) -> Result<String> {
+    pub fn seal(
+        &self,
+        id: &str,
+        (owner, writer): (&str, &str),
+        w: &Work,
+        reviewer: &Reviewer,
+    ) -> Result<String> {
+        w.check()?;
+        let (text, speaker) = (w.text.trim(), w.speaker.trim());
+        if text.is_empty() || speaker.is_empty() || reviewer.name.is_empty() {
+            user("The statement, the speaker and the reviewer are all needed.")?;
+        }
+        if !w.consent {
+            user("Confirm the checks before sealing.")?;
+        }
         let mut log = self.log();
         log.writable()?;
-        let (folder, draft) = self.unsealed(&log, id)?;
-        let mut names = vec!["audio.wav".to_string()];
+        let (folder, page) = self.unsealed(&log, id, owner)?;
+        check_writer(&page, writer)?;
+        let mut names = Vec::new();
         for (name, number) in photo_files(&folder)? {
-            if number <= s.photos {
+            if w.photos.contains(&number) {
                 names.push(name);
-            } else {
-                fs::remove_file(folder.join(name))?; // taken off the statement again
             }
         }
-        if names.len() != 1 + s.photos {
+        if names.len() != w.photos.len() {
             user("A photo is missing. Try again.")?;
         }
-        if s.notes.len() > MAX_NOTES {
-            user(format!("A statement can have {MAX_NOTES} photo notes."))?;
+        let mut files = BTreeMap::new();
+        for name in names {
+            let hash = file_hash(&folder.join(&name))?;
+            files.insert(name, hash);
         }
+        // The text must come from exactly the recording that is sealed with it
+        let mut take = |n: usize, name: String| -> Result<Spoken> {
+            let no_text = || UserError("A recording has no text yet. Transcribe it first.".into());
+            let spoken = read_spoken(&folder, n)?.ok_or_else(no_text)?;
+            let source = folder.join(recording_names(n)?.0);
+            let target = folder.join(&name);
+            if source != target {
+                write_safely(&target, &fs::read(&source)?)?;
+            }
+            if file_hash(&target)? != spoken.audio {
+                return Err(no_text().into());
+            }
+            files.insert(name, spoken.audio.clone());
+            Ok(spoken)
+        };
+        let main = take(0, "audio.wav".into())?;
         let mut notes = Vec::new();
-        let mut used = HashSet::from([id]);
-        for (i, n) in s.notes.iter().enumerate() {
-            if !(1..=s.photos).contains(&n.photo) || !n.area.is_valid() {
-                user("A photo note does not belong to a photo.")?;
+        for (i, n) in w.notes.iter().enumerate() {
+            if n.text.trim().is_empty() {
+                user("A photo note is empty.")?;
             }
-            if !used.insert(&n.draft) {
-                user("Two photo notes have the same recording.")?;
-            }
-            let (from, spoken) = self.unsealed(&log, &n.draft)?;
-            let name = format!("note-{}.wav", i + 1);
-            write_safely(&folder.join(&name), &fs::read(from.join("audio.wav"))?)?;
-            names.push(name);
+            let spoken = take(n.recording, format!("note-{}.wav", i + 1))?;
             notes.push(Note {
                 photo: n.photo,
                 area: n.area,
@@ -741,35 +969,29 @@ impl Store {
                 model: spoken.model,
             });
         }
-        let mut files = BTreeMap::new();
-        for name in names {
-            let hash = file_hash(&folder.join(&name))?;
-            files.insert(name, hash);
-        }
         // The files must be there before the log says so
         sync(&folder)?;
         sync(&self.root)?;
         let record = Record {
             id: id.into(),
-            speaker: s.speaker.into(),
-            reviewer: s.reviewer.into(),
+            speaker: speaker.into(),
+            reviewer: reviewer.name.into(),
             sealed_at: Local::now().to_rfc3339_opts(SecondsFormat::Secs, false),
-            seconds: draft.seconds,
-            model: draft.model,
+            seconds: main.seconds,
+            model: main.model,
             language: LANGUAGE.into(),
             recording_consent: true,
-            notices: draft.notices,
-            icam_draft: icam_draft(s.corrected),
-            files,
+            notices: main.notices,
+            icam_draft: icam_draft(text),
+            files: files.clone(),
             parts: 0,
+            sealed_by: reviewer.login.map(String::from),
             old_ledger_hash: None,
         };
-        let parts = parts(&draft.raw, s.corrected, &draft.words, &notes);
+        let parts = parts(&main.raw, text, &main.words, &notes);
         let hash = self.write(&mut log, record, parts)?;
-        let _ = fs::remove_file(folder.join(DRAFT));
-        let _ = fs::remove_file(folder.join("raw.txt"));
-        for n in s.notes {
-            self.discard(&n.draft);
+        if let Err(e) = keep_only(&folder, &files) {
+            eprintln!("Can't remove the rest of a draft: {e}"); // tried again every day
         }
         Ok(hash)
     }
@@ -923,12 +1145,60 @@ impl Store {
             .files
             .keys()
             .find(|name| photo_number(name) == Some(n))?;
-        let kind = if name.ends_with(".png") {
-            "image/png"
-        } else {
-            "image/jpeg"
+        Some((self.root.join(&entry.id).join(name), media_type(name)))
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The name of the key that signs the log. It tells one box from another.
+    pub fn name(&self) -> Result<String> {
+        Ok(key(&self.root)?.name().into())
+    }
+
+    /// A copy of the log as it is now, to read. Fails if it doesn't pass the check.
+    pub fn snapshot(&self) -> Result<Self> {
+        let copy = Self::copy(&self.root)?;
+        match self.problem().or_else(|| copy.problem()) {
+            Some(problem) => bail!("the evidence check failed. {problem}"),
+            None => Ok(copy),
+        }
+    }
+
+    /// Where the files of the log are.
+    pub fn log_folder(&self) -> PathBuf {
+        let copy = self._copy.as_ref();
+        copy.map_or_else(|| self.root.join("vesdb"), |c| c.0.clone())
+    }
+
+    /// Compare the log with roots that were copied before, one on each line: the number
+    /// of events, and the root at that time. A log that only grew continues all of them.
+    pub fn check_roots(&self, roots: &str) -> Vec<String> {
+        let log = self.log();
+        let Some(db) = &log.db else {
+            return vec!["The log can't be opened.".into()];
         };
-        Some((self.root.join(&entry.id).join(name), kind))
+        let mut problems = Vec::new();
+        for line in roots.lines().filter(|l| !l.trim().is_empty()) {
+            let mut parts = line.split_whitespace();
+            let size = parts.next().and_then(|n| n.parse::<u64>().ok());
+            let (Some(size), Some(root)) = (size, parts.next()) else {
+                problems.push(format!("This is not a root: {line}."));
+                continue;
+            };
+            if size > db.len() {
+                problems.push(format!(
+                    "Entries were removed from the log: it had {size}, and now it has {}.",
+                    db.len()
+                ));
+            } else if hex(&db.tree().root_at(size)) != root {
+                problems.push(format!(
+                    "The log was changed: its first {size} entries are not the ones it had."
+                ));
+            }
+        }
+        problems
     }
 
     /// Delete the content of statements older than `days`, if given, and of recordings
@@ -964,6 +1234,8 @@ impl Store {
             if is_id(&id) && (log.gone.contains(&id) || (!log.knows(&id) && older(&id, DRAFT_DAYS)))
             {
                 fs::remove_dir_all(self.root.join(&id))?;
+            } else if let Some(e) = log.sealed.iter().find(|e| e.id == id) {
+                keep_only(&self.root.join(&id), &e.files)?;
             }
         }
         Ok(deleted)
@@ -983,6 +1255,42 @@ fn parts(raw: &str, corrected: &str, words: &[Word], notes: &[Note]) -> Vec<(&'s
         .collect()
 }
 
+fn check_writer(page: &Page, writer: &str) -> Result<(), UserError> {
+    if page.writer != writer {
+        user("This statement was opened somewhere else. Reload the page to go on with it here.")?;
+    }
+    Ok(())
+}
+
+fn read_spoken(folder: &Path, n: usize) -> Result<Option<Spoken>> {
+    match fs::read(folder.join(recording_names(n)?.1)) {
+        Ok(data) => Ok(Some(serde_json::from_slice(&data)?)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Remove what is left of the draft from the folder of a sealed statement.
+fn keep_only(folder: &Path, files: &BTreeMap<String, String>) -> std::io::Result<()> {
+    if !folder.join(PAGE).exists() {
+        return Ok(()); // done, or from before there were drafts
+    }
+    for item in fs::read_dir(folder)? {
+        let name = item?.file_name().to_string_lossy().into_owned();
+        if name != PAGE && !files.contains_key(&name) {
+            fs::remove_file(folder.join(name))?;
+        }
+    }
+    fs::remove_file(folder.join(PAGE)) // last, so that this can be cut off
+}
+
+fn media_type(name: &str) -> &'static str {
+    if name.ends_with(".png") {
+        "image/png"
+    } else {
+        "image/jpeg"
+    }
+}
+
 /// The photos in a statement's folder: name and number.
 fn photo_files(folder: &Path) -> std::io::Result<Vec<(String, usize)>> {
     let mut found = Vec::new();
@@ -995,7 +1303,7 @@ fn photo_files(folder: &Path) -> std::io::Result<Vec<(String, usize)>> {
     Ok(found)
 }
 
-fn file_hash(path: &Path) -> std::io::Result<String> {
+pub fn file_hash(path: &Path) -> std::io::Result<String> {
     let mut f = File::open(path)?;
     let mut hash = Sha256::new();
     let mut block = [0; 65536];
@@ -1010,4 +1318,4 @@ fn file_hash(path: &Path) -> std::io::Result<String> {
 
 #[cfg(test)]
 #[path = "store_tests.rs"]
-mod tests;
+pub mod tests;
