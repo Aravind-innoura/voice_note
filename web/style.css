@@ -175,6 +175,7 @@ label.tick {
   margin: 16px 0 6px;
 }
 input[type="text"],
+input[type="password"],
 textarea {
   width: 100%;
   font: inherit;
@@ -1028,4 +1029,16 @@ button.link:hover {
   figure {
     break-inside: avoid;
   }
+}
+#list li > .row,
+#list select {
+  margin-top: 10px;
+}
+#me {
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+#me button {
+  min-height: 44px;
+  padding: 8px 16px;
 }

@@ -47,5 +47,5 @@ install -m 0644 packaging/voice-note.service /etc/systemd/system/voice-note.serv
 systemctl daemon-reload
 systemctl enable voice-note
 systemctl restart voice-note
-echo "Running. Access code for tablets:"
+echo "Running. If nobody can log in yet, open the page and add the first manager. Access code:"
 runuser -u voice-note -- /usr/local/bin/voice-note code --data /var/lib/voice-note/statements

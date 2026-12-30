@@ -9,6 +9,8 @@ struct Server {
     child: Child,
     url: String,
     data: tempfile::TempDir,
+    /// Kept open: the program may print more.
+    _out: BufReader<std::process::ChildStdout>,
 }
 
 impl Drop for Server {
@@ -40,15 +42,19 @@ fn start(options: &[&str], fault: &str) -> Server {
         .spawn()
         .unwrap();
     let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    out.read_line(&mut line).unwrap();
     let url = line
         .split_whitespace()
         .nth(1)
         .expect("an address")
         .to_string();
-    Server { child, url, data }
+    Server {
+        child,
+        url,
+        data,
+        _out: out,
+    }
 }
 
 fn wav(seconds: u32) -> Vec<u8> {
@@ -68,7 +74,13 @@ impl Server {
             .into();
         let url = format!("{}{path}", self.url);
         let mut response = match body {
-            None => agent.get(&url).call().unwrap(),
+            None => {
+                let mut r = agent.get(&url);
+                for (k, v) in headers {
+                    r = r.header(*k, *v);
+                }
+                r.call().unwrap()
+            }
             Some(b) => {
                 let mut r = agent.post(&url);
                 for (k, v) in headers {
@@ -88,6 +100,20 @@ impl Server {
     fn post(&self, path: &str, body: &[u8]) -> (u16, Value) {
         let (status, body) = self.call(path, Some(body), &[("X-Statement", "1")]);
         (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    /// Begin a statement and send its recording. Returns its number.
+    fn record(&self) -> String {
+        let (status, r) = self.post("/api/drafts", br#"{"writer":"w"}"#);
+        assert_eq!(status, 200, "{r}");
+        let id = r["id"].as_str().unwrap().to_string();
+        let path = format!("/api/drafts/{id}/recordings/0");
+        assert_eq!(self.post(&path, &wav(2)).0, 200);
+        id
+    }
+
+    fn transcribe(&self, id: &str, n: usize) -> (u16, Value) {
+        self.post(&format!("/api/drafts/{id}/recordings/{n}/text"), b"")
     }
 
     fn failures(&self) -> u64 {
@@ -111,56 +137,56 @@ impl Server {
 }
 
 fn seal(text: &str) -> Vec<u8> {
-    json!({ "text": text, "speaker": "<b>A</b>", "reviewer": "R", "checked": true, "consent": true })
-        .to_string()
-        .into_bytes()
+    json!({ "writer": "w", "reviewer": "R", "checked": true,
+        "work": { "text": text, "speaker": "<b>A</b>", "consent": true } })
+    .to_string()
+    .into_bytes()
 }
 
 #[test]
 fn records_corrects_and_seals() {
     let s = start(&[], "noise");
-    let (status, new) = s.post("/api/statements", &wav(3));
+    let id = s.record();
+    let sealing = format!("/api/drafts/{id}/seal");
+    assert_eq!(s.post(&sealing, &seal("x")).0, 400, "no text yet");
+    let (status, new) = s.transcribe(&id, 0);
     assert_eq!(status, 200, "{new}");
-    let id = new["id"].as_str().unwrap();
     assert!(new["text"].as_str().unwrap().starts_with("At about 14:20"));
 
-    for missing in ["text", "speaker", "reviewer", "checked", "consent"] {
+    for (part, missing) in [
+        ("work", "text"),
+        ("work", "speaker"),
+        ("work", "consent"),
+        ("", "reviewer"),
+        ("", "checked"),
+    ] {
         let mut body: Value = serde_json::from_slice(&seal("x")).unwrap();
-        body.as_object_mut().unwrap().remove(missing);
-        assert_eq!(
-            s.post(
-                &format!("/api/statements/{id}/seal"),
-                body.to_string().as_bytes()
-            )
-            .0,
-            400
-        );
+        let from = if part.is_empty() {
+            &mut body
+        } else {
+            &mut body[part]
+        };
+        from.as_object_mut().unwrap().remove(missing);
+        assert_eq!(s.post(&sealing, body.to_string().as_bytes()).0, 400);
     }
     let photo = b"\xff\xd8\xff a photo";
-    let photos = format!("/api/statements/{id}/photos");
+    let photos = format!("/api/drafts/{id}/photos");
     assert_eq!(s.post(&format!("{photos}/1"), b"<svg>").0, 400);
     assert_eq!(s.post(&format!("{photos}/1"), photo).0, 200);
     let mut large = photo.to_vec();
     large.resize(24_000_000, 0); // larger than any recording
     assert_eq!(s.post(&format!("{photos}/2"), &large).0, 200);
     let mut body: Value = serde_json::from_slice(&seal("It was not safe.")).unwrap();
-    body["photos"] = json!(1);
-    let (status, done) = s.post(
-        &format!("/api/statements/{id}/seal"),
-        body.to_string().as_bytes(),
-    );
+    body["work"]["photos"] = json!([1]);
+    let (status, done) = s.post(&sealing, body.to_string().as_bytes());
     assert_eq!(status, 200, "{done}");
-    assert_eq!(
-        s.post(&format!("/api/statements/{id}/seal"), &seal("Changed."))
-            .0,
-        400
-    );
+    assert_eq!(s.post(&sealing, &seal("Changed.")).0, 400);
 
     let (_, report) = s.get(&format!("/report/{id}"));
     let report = String::from_utf8(report).unwrap();
     assert!(report.contains("Evidence check passed") && report.contains("&lt;b&gt;A"));
     assert!(!report.contains("<b>A</b>") && report.contains(done["hash"].as_str().unwrap()));
-    assert_eq!(s.get(&format!("/audio/{id}")).1, wav(3));
+    assert_eq!(s.get(&format!("/audio/{id}")).1, wav(2));
     assert!(report.contains(&format!("/photo/{id}/1")));
     assert!(
         !report.contains(&format!("/photo/{id}/2")),
@@ -197,31 +223,30 @@ fn records_corrects_and_seals() {
 #[test]
 fn photo_notes_are_sealed_and_shown() {
     let s = start(&[], "");
-    let new = || {
-        let (status, r) = s.post("/api/statements", &wav(2));
-        assert_eq!(status, 200, "{r}");
-        r["id"].as_str().unwrap().to_string()
-    };
-    let (id, spoken) = (new(), new());
-    let photo = format!("/api/statements/{id}/photos/1");
+    let id = s.record();
+    assert_eq!(s.transcribe(&id, 0).0, 200);
+    let voice = format!("/api/drafts/{id}/recordings/3");
+    assert_eq!(s.post(&voice, &wav(1)).0, 200);
+    assert_eq!(s.transcribe(&id, 3).0, 200);
+    let photo = format!("/api/drafts/{id}/photos/1");
     assert_eq!(s.post(&photo, b"\xff\xd8\xff a photo").0, 200);
     let send = |note: Value| {
         let mut body: Value = serde_json::from_slice(&seal("It fell.")).unwrap();
-        body["photos"] = json!(1);
-        body["notes"] = json!([note]);
+        body["work"]["photos"] = json!([1]);
+        body["work"]["notes"] = json!([note]);
         s.post(
-            &format!("/api/statements/{id}/seal"),
+            &format!("/api/drafts/{id}/seal"),
             body.to_string().as_bytes(),
         )
     };
-    let good = json!({ "draft": spoken, "photo": 1, "text": "The <rail> is bent.",
+    let good = json!({ "recording": 3, "photo": 1, "text": "The <rail> is bent.",
         "x": 0.25, "y": 0.5, "width": 0.125, "height": 0.25 });
     for (key, bad) in [
         ("x", json!(0.9)),
         ("width", json!("\"><script>")),
         ("photo", json!(2)),
         ("text", json!(" ")),
-        ("draft", json!("20260101-00000000")),
+        ("recording", json!(4)),
     ] {
         let mut note = good.clone();
         note[key] = bad;
@@ -234,9 +259,8 @@ fn photo_notes_are_sealed_and_shown() {
     assert!(report.contains("Evidence check passed"));
     assert!(report.contains("The &lt;rail&gt; is bent."));
     assert!(report.contains(r#"<rect x="25.00%" y="50.00%" width="12.50%" height="25.00%">"#));
-    assert_eq!(s.get(&format!("/note/{id}/1")), (200, wav(2)));
+    assert_eq!(s.get(&format!("/note/{id}/1")), (200, wav(1)));
     assert_eq!(s.get(&format!("/note/{id}/2")).0, 404);
-    assert_eq!(s.folders(), 1, "the recording of the note was left behind");
 }
 
 #[test]
@@ -255,7 +279,7 @@ fn flags_are_counted_in_characters() {
 #[test]
 fn a_crash_is_retried_once() {
     let s = start(&[], "crash-once");
-    let (status, r) = s.post("/api/statements", &wav(2));
+    let (status, r) = s.transcribe(&s.record(), 0);
     assert_eq!(status, 200, "{r}");
     assert_eq!(s.failures(), 1);
 }
@@ -263,19 +287,22 @@ fn a_crash_is_retried_once() {
 #[test]
 fn the_server_survives_an_engine_that_always_crashes() {
     let s = start(&[], "crash");
+    let id = s.record();
     for n in 1..=2 {
-        assert_eq!(s.post("/api/statements", &wav(2)).0, 500);
+        assert_eq!(s.transcribe(&id, 0).0, 500);
         assert_eq!(s.failures(), n * 2);
     }
-    assert_eq!(s.folders(), 0, "a failed recording was left behind");
+    let kept = s.get(&format!("/api/drafts/{id}/recordings/0"));
+    assert_eq!(kept, (200, wav(2)), "the recording was lost");
 }
 
 #[test]
 fn the_server_survives_an_engine_that_hangs() {
     let s = start(&["--base-timeout", "1", "--timeout-factor", "0.5"], "hang");
+    let id = s.record();
     let begin = Instant::now();
     std::thread::scope(|scope| {
-        let hung = scope.spawn(|| s.post("/api/statements", &wav(2)).0);
+        let hung = scope.spawn(|| s.transcribe(&id, 0).0);
         std::thread::sleep(Duration::from_millis(500));
         let asked = Instant::now();
         assert_eq!(s.get("/api/statements").0, 200);
@@ -292,17 +319,21 @@ fn the_server_survives_an_engine_that_hangs() {
 #[test]
 fn refuses_bad_requests() {
     let s = start(&[], "");
-    let audio = wav(2);
     assert_eq!(
-        s.call("/api/statements", Some(&audio), &[]).0,
+        s.call("/api/drafts", Some(br#"{"writer":"w"}"#), &[]).0,
         403,
         "forged by another site"
     );
-    assert_eq!(s.post("/api/statements", b"RIFF").0, 400);
-    assert_eq!(s.post("/api/statements?choice=accurate", &audio).0, 400);
+    let unknown = "/api/drafts/20260101-00000000";
+    assert_eq!(s.post(&format!("{unknown}/seal"), &seal("x")).0, 400);
+    assert_eq!(s.post(&format!("{unknown}/recordings/0"), &wav(2)).0, 400);
+    assert_eq!(s.folders(), 0);
+    let id = s.record();
+    let voice = format!("/api/drafts/{id}/recordings");
+    assert_eq!(s.post(&format!("{voice}/0"), b"RIFF").0, 400);
+    assert_eq!(s.post(&format!("{voice}/21"), &wav(2)).0, 400);
     assert_eq!(
-        s.post("/api/statements/20260101-00000000/seal", &seal("x"))
-            .0,
+        s.post(&format!("{voice}/0/text?choice=accurate"), b"").0,
         400
     );
     for path in [
@@ -312,7 +343,6 @@ fn refuses_bad_requests() {
     ] {
         assert_eq!(s.get(path).0, 404, "{path}");
     }
-    assert_eq!(s.folders(), 0);
 }
 
 #[test]
@@ -371,4 +401,218 @@ fn never_opens_to_the_network_without_tls() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--cert"));
+}
+
+/// Someone with a session.
+struct Tablet<'a> {
+    server: &'a Server,
+    cookie: String,
+}
+
+impl Tablet<'_> {
+    fn ask(&self, path: &str, body: Option<Value>) -> (u16, String) {
+        let body = body.map(|b| b.to_string().into_bytes());
+        let head = [("Cookie", self.cookie.as_str()), ("X-Statement", "1")];
+        let (status, answer) = self.server.call(path, body.as_deref(), &head);
+        (status, String::from_utf8_lossy(&answer).into_owned())
+    }
+
+    fn get(&self, path: &str) -> u16 {
+        self.ask(path, None).0
+    }
+}
+
+impl Server {
+    fn enter(&self, path: &str, body: Value) -> Result<Tablet<'_>, Value> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut r = agent
+            .post(format!("{}{path}", self.url))
+            .send(body.to_string())
+            .unwrap();
+        let Some(cookie) = r.headers().get("set-cookie") else {
+            return Err(serde_json::from_reader(r.body_mut().as_reader()).unwrap());
+        };
+        let cookie = cookie.to_str().unwrap();
+        for word in ["HttpOnly", "Secure", "SameSite=Strict"] {
+            assert!(cookie.contains(word));
+        }
+        Ok(Tablet {
+            server: self,
+            cookie: cookie.split(';').next().unwrap().into(),
+        })
+    }
+}
+
+#[test]
+fn people_see_and_do_what_their_role_allows() {
+    let s = start(&["--login"], "");
+    let command = |args: &[&str]| {
+        let out = program()
+            .args(args)
+            .arg("--data")
+            .arg(s.data.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let code = command(&["code"]).trim().to_string();
+
+    // Before anyone is there
+    assert_eq!(s.get("/api/statements").0, 401);
+    assert_eq!(s.post("/api/drafts", b"{}").0, 401);
+    assert!(String::from_utf8_lossy(&s.get("/").1).contains("first manager"));
+    let first = json!({ "code": "wrong", "login": "sara", "name": "S. Rahman",
+        "password": "a long password" });
+    assert!(s.enter("/first", first.clone()).is_err());
+    let mut right = first;
+    right["code"] = json!(code);
+    let sara = s.enter("/first", right.clone()).ok().unwrap();
+    right["login"] = json!("eve");
+    right["name"] = json!("Eve");
+    assert!(s.enter("/first", right).is_err(), "a second first manager");
+
+    let add = |login: &str, name: &str, role: &str| {
+        let body = json!({ "login": login, "name": name, "role": role });
+        let (status, r) = sara.ask("/api/people", Some(body));
+        assert_eq!(status, 200, "{r}");
+        let r: Value = serde_json::from_str(&r).unwrap();
+        let given = r["password"].as_str().unwrap().to_string();
+        let mut l = json!({ "login": login, "password": given });
+        let answer = s.enter("/login", l.clone()).err().unwrap();
+        assert_eq!(answer["change"], true);
+        l["new_password"] = json!("my own password");
+        s.enter("/login", l).ok().unwrap()
+    };
+    let anil = add("anil", "A. Kumar", "recorder");
+    let john = add("john", "J. Mathew", "recorder");
+    let ina = add("ina", "I. Vestig", "investigator");
+
+    // Anil takes a statement. His name is on it, whatever the page sends
+    let (_, r) = anil.ask("/api/drafts", Some(json!({ "writer": "w" })));
+    let id = serde_json::from_str::<Value>(&r).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let voice = format!("/api/drafts/{id}/recordings/0");
+    let head = [("Cookie", anil.cookie.as_str()), ("X-Statement", "1")];
+    assert_eq!(s.call(&voice, Some(&wav(2)), &head).0, 200);
+    assert_eq!(anil.ask(&format!("{voice}/text"), Some(json!(null))).0, 200);
+    assert!(anil.ask("/api/drafts", None).1.contains(&id));
+    let mut body: Value = serde_json::from_slice(&seal("It fell.")).unwrap();
+    body["reviewer"] = json!("Someone Else");
+    for other in [&john, &ina, &sara] {
+        assert_eq!(other.get(&voice), 400, "a draft of someone else");
+        assert!(!other.ask("/api/drafts", None).1.contains(&id));
+        let path = format!("/api/drafts/{id}/seal");
+        assert_eq!(other.ask(&path, Some(body.clone())).0, 400);
+    }
+    let (status, r) = anil.ask(&format!("/api/drafts/{id}/seal"), Some(body));
+    assert_eq!(status, 200, "{r}");
+
+    let report = format!("/report/{id}");
+    let (_, page) = anil.ask(&report, None);
+    assert!(page.contains("A. Kumar</b> (logged in as anil)"));
+    assert!(!page.contains("Someone Else"));
+    let own = [report.clone(), format!("/audio/{id}")];
+    for path in &own {
+        assert_eq!((anil.get(path), john.get(path)), (200, 404), "{path}");
+        assert_eq!((ina.get(path), sara.get(path)), (200, 200), "{path}");
+    }
+    assert!(!john.ask("/api/statements", None).1.contains(&id));
+    assert!(ina.ask("/api/statements", None).1.contains(&id));
+    for path in ["/search", "/api/metrics", "/v1/models"] {
+        assert_eq!((anil.get(path), ina.get(path)), (403, 200), "{path}");
+    }
+    for path in ["/people", "/api/people"] {
+        assert_eq!((ina.get(path), sara.get(path)), (403, 200), "{path}");
+    }
+    let raise = json!({ "role": "manager" });
+    assert_eq!(anil.ask("/api/people/anil", Some(raise)).0, 403);
+
+    // The access code opens the API for programs, and nothing else
+    let bearer = format!("Bearer {code}");
+    let head = [("Authorization", bearer.as_str())];
+    assert_eq!(s.call("/v1/models", None, &head).0, 200);
+    assert_eq!(s.call(&report, None, &head).0, 401);
+
+    // A login that is turned off, or given a new password, ends at once
+    let off = json!({ "active": false });
+    assert_eq!(sara.ask("/api/people/anil", Some(off)).0, 200);
+    assert_eq!(anil.get(&report), 401);
+    assert_eq!(
+        sara.ask("/api/people/sara", Some(json!({ "active": false })))
+            .0,
+        400
+    );
+    command(&["password", "john"]);
+    assert_eq!(john.get("/api/drafts"), 401);
+    assert_eq!(ina.ask("/logout", Some(json!({}))).0, 200);
+    assert_eq!(ina.get(&report), 401);
+}
+
+#[test]
+fn the_code_that_everyone_had_before_logins_is_replaced() {
+    let data = tempfile::tempdir().unwrap();
+    let old = "a1b2c3d4e5";
+    std::fs::write(
+        data.path().join("access"),
+        format!("{old}\n{}\n", "0".repeat(64)),
+    )
+    .unwrap();
+    let code = || {
+        let mut c = program();
+        let out = c
+            .args(["code", "--data"])
+            .arg(data.path())
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let new = code();
+    assert!(new != old && new.len() == 10 && new == code());
+}
+
+#[test]
+fn the_server_makes_backups_and_says_if_it_can_not() {
+    let to = tempfile::tempdir().unwrap();
+    let folder = to.path().to_str().unwrap();
+    let wait = |s: &Server, state: &str| {
+        for _ in 0..50 {
+            let health: Value = serde_json::from_slice(&s.get("/healthz").1).unwrap();
+            if health["backup"] == state {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("the backup is not {state}");
+    };
+    // Not prepared, or not connected
+    let s = start(&["--backup", folder], "");
+    wait(&s, "failed");
+    assert!(String::from_utf8_lossy(&s.get("/api/setup").1).contains("Is it connected?"));
+    let id = s.record();
+    s.transcribe(&id, 0);
+    let (status, _) = s.post(&format!("/api/drafts/{id}/seal"), &seal("It fell."));
+    assert_eq!(status, 200, "sealing goes on without a backup");
+
+    // While the server runs
+    let run = |args: &[&str]| program().args(args).output().unwrap();
+    let data = s.data.path().to_str().unwrap();
+    let out = run(&["backup", "--data", data, "--to", folder]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(to.path().join(&id).join("audio.wav").exists());
+    let roots = format!("{folder}/roots.txt");
+    let out = run(&["verify", "--data", data, "--roots", &roots]);
+    assert!(out.status.success(), "{out:?}");
+    std::fs::write(&roots, "2 0000 x\n").unwrap();
+    let out = run(&["verify", "--data", data, "--roots", &roots]);
+    assert!(!out.status.success());
+
+    // The backup itself can be checked, and is not changed by that
+    let out = run(&["verify", "--data", folder]);
+    assert!(out.status.success(), "{out:?}");
 }

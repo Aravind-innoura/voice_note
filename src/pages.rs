@@ -36,7 +36,7 @@ pub struct Card {
     pub found: Option<usize>,
     /// The rectangles on that photo.
     marks: String,
-    pub photos: usize,
+    photos: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -227,7 +227,7 @@ fn card(app: &App, id: &str, at: Option<(usize, usize)>, found: Option<usize>) -
         audio,
         found,
         marks: marks_svg(&marks),
-        photos: entry.photos().len(),
+        photos: entry.photos(),
         speaker: s.record.speaker,
     })
 }
@@ -362,7 +362,9 @@ async fn result(cx: &Cx, card: Card) -> topcoat::Result<impl View> {
     let main = card
         .found
         .map(|n| (link(n), format!("/search?like={}/{n}", card.id)));
-    let others: Vec<String> = (1..=card.photos)
+    let others: Vec<String> = card
+        .photos
+        .into_iter()
         .filter(|n| Some(*n) != card.found)
         .map(link)
         .collect();

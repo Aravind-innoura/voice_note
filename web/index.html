@@ -76,6 +76,11 @@
                 <li id="step4" class="step"><b id="step4n">4</b>Seal</li>
               </ol>
             </nav>
+            <span id="me" class="row soft" hidden>
+              <span id="who"></span>
+              <a id="people" href="/people" hidden>People</a>
+              <button id="logout" class="plain">Log out</button>
+            </span>
             <button id="clear" class="clear" hidden>Clear</button>
           </div>
           <div id="err" role="alert" aria-live="assertive" hidden></div>
@@ -93,6 +98,19 @@
               the server with a speech engine to use it for real.
             </p>
             <p id="restored" class="note" role="status" hidden></p>
+
+            <!-- Statements that were started and left: on the box, so any
+                 tablet with your login can finish them. -->
+            <section id="unfinished" hidden>
+              <h2>Unfinished statements</h2>
+              <p class="soft">
+                Only you can see these. They are deleted after
+                <span id="days"></span> days.
+              </p>
+              <ul id="drafts"></ul>
+            </section>
+
+            <p id="saved" class="soft" role="status" hidden></p>
 
             <section id="s0">
               <h2>Photos</h2>
@@ -320,6 +338,10 @@
               ><input type="text" id="speaker" autocomplete="off" />
               <label for="reviewer">Checked by</label
               ><input type="text" id="reviewer" autocomplete="off" />
+              <p id="mine" class="soft" hidden>
+                This is your login. If someone else checks the text, they must
+                log in.
+              </p>
               <label class="tick"
                 ><input type="checkbox" id="checked" /><span
                   >I compared the whole text and the photo notes with the
@@ -333,7 +355,8 @@
               <div class="row">
                 <button id="seal" disabled>Seal statement</button
                 ><button id="backText" class="plain">Back to the text</button
-                ><button id="drop" class="plain">Start over</button>
+                ><button id="later" class="plain">Finish later</button
+                ><button id="drop" class="plain">Delete</button>
               </div>
             </section>
 
@@ -353,8 +376,12 @@
           <div id="pane-sealed" hidden>
             <h1>Sealed statements</h1>
             <p class="soft">Newest first. Tap a name to open the statement.</p>
+            <p id="find" hidden>
+              <a href="/search">Search statements and photos</a>
+            </p>
             <p id="state"></p>
             <p id="checked_at" class="soft"></p>
+            <p id="backup" hidden></p>
             <ul id="list"></ul>
           </div>
         </main>

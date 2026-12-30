@@ -31,6 +31,8 @@ MemoryMax=5G
 
 NoNewPrivileges=yes
 ProtectSystem=strict
+# The place for a backup folder, if there is one
+ReadWritePaths=-/mnt/voice-note-backup
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

@@ -221,7 +221,9 @@ impl Search {
                 });
             } else if let Some(e) = plan.photos.first() {
                 self.add(&e.id, "photos", || {
-                    let files = (1..=e.photos().len())
+                    let files = e
+                        .photos()
+                        .into_iter()
                         .filter_map(|n| Some((n, store.photo(e, n)?.0)))
                         .collect();
                     Ok(Request::Photos {
